@@ -49,7 +49,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["src/lib/*", "icons/logo.svg"],
+      "resources": ["src/lib/*", "icons/logo.svg", "fonts/*"],
       "matches": ["https://businessapp.b2b.trustpilot.com/*"]
     }
   ]

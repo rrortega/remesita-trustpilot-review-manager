@@ -99,14 +99,17 @@ export function isFinishedStatus(status) {
 }
 
 export function tallyStatuses(reviews, statuses = {}) {
-  const counts = { sent: 0, duplicates: 0, failed: 0, pending: 0 };
+  const counts = { sent: 0, duplicates: 0, failed: 0, sending: 0, pending: 0 };
   for (const review of reviews || []) {
     const id = reviewExternalId(review);
     const status = id ? statuses[id] : null;
     if (status === "sent") counts.sent += 1;
     else if (status === "duplicate") counts.duplicates += 1;
     else if (status === "failed") counts.failed += 1;
-    else counts.pending += 1;
+    else if (status === "sending") {
+      counts.sending += 1;
+      counts.pending += 1;
+    } else counts.pending += 1;
   }
   return counts;
 }
@@ -131,6 +134,10 @@ export async function ingestMany({
 }) {
   const next = { ...statuses };
   const queue = (reviews || []).filter((review) => !isFinishedStatus(next[reviewExternalId(review)]));
+  for (const review of queue) {
+    const id = reviewExternalId(review);
+    if (id && !next[id]) next[id] = "pending";
+  }
   let cursor = 0;
   let authError = null;
   let stopped = false;
@@ -146,6 +153,10 @@ export async function ingestMany({
       if (index >= queue.length) return;
       const review = queue[index];
       const id = reviewExternalId(review);
+      if (id) {
+        next[id] = "sending";
+        await onProgress({ ...tallyStatuses(reviews, next), statuses: { ...next } });
+      }
       try {
         const result = await ingestOne({
           review,
@@ -160,6 +171,7 @@ export async function ingestMany({
         if (id) next[id] = result.outcome;
       } catch (error) {
         if (error?.code === "AUTH") {
+          if (id && next[id] === "sending") next[id] = "pending";
           authError = error;
           return;
         }

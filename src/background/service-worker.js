@@ -3,7 +3,7 @@ import { appendAuthLog, buildAuthLogEntry, describeFetchError } from "../lib/aut
 import { handleStateMessage } from "../lib/bridge-state.js";
 import { CONFIG } from "../lib/config.js";
 import { mergeSyncedIds } from "../lib/batch.js";
-import { ingestMany, remesitaUrls } from "../lib/ingest.js";
+import { ingestMany, ingestOne, remesitaUrls, reviewExternalId } from "../lib/ingest.js";
 import { newestReviewSummary } from "../lib/new-reviews.js";
 import { emptyProgress, extractSessionFromHeaders, appendDebug } from "../lib/observe.js";
 import { mergeSession } from "../lib/session.js";
@@ -100,6 +100,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         ok: false,
         code: error?.code || "AI_REPLY",
         message: error?.message || "No se pudo generar la respuesta con IA."
+      });
+    });
+    return true;
+  }
+  if (type === "sync-review-reply") {
+    syncReviewReply(message).then(sendResponse, (error) => {
+      sendResponse({
+        ok: false,
+        code: error?.code || "SEND",
+        status: error?.status ?? null,
+        message: error?.message || "No se pudo sincronizar la respuesta con Remesita."
       });
     });
     return true;
@@ -363,6 +374,37 @@ async function generateReply(message) {
   return { ok: true, text: replyText };
 }
 
+async function syncReviewReply(message) {
+  const auth = await readAuth();
+  if (!auth?.token) {
+    return { ok: false, code: "LOGIN_REQUIRED", message: errorMessage("LOGIN_REQUIRED") };
+  }
+  const review = message?.review;
+  if (!review?.id) {
+    return { ok: false, code: "VALIDATION", message: "Falta el ID de la review para sincronizar." };
+  }
+  try {
+    const result = await ingestOne({
+      review,
+      token: auth.token,
+      enqueueAnalysis: false,
+      url: remesitaUrls().ingest,
+      fetchImpl: (...args) => fetch(...args)
+    });
+    return { ok: true, outcome: result.outcome, status: result.status };
+  } catch (error) {
+    if (error?.code === "AUTH") {
+      await chrome.storage.local.remove(STORAGE_KEYS.auth);
+    }
+    return {
+      ok: false,
+      code: error?.code || "SEND",
+      status: error?.status ?? null,
+      message: error?.message || "No se pudo sincronizar la respuesta con Remesita."
+    };
+  }
+}
+
 async function logout() {
   const stored = await chrome.storage.local.get(STORAGE_KEYS.auth);
   const auth = stored[STORAGE_KEYS.auth];
@@ -459,6 +501,7 @@ function progressCounts(counts) {
     sent: counts.sent || 0,
     duplicates: counts.duplicates || 0,
     failed: counts.failed || 0,
+    sending: counts.sending || 0,
     pending: counts.pending || 0
   };
 }
@@ -495,6 +538,12 @@ async function deliverPending() {
     return { ok: false, handled: true, code: "LOGIN_REQUIRED" };
   }
 
+  const initialStatuses = { ...(pending.statuses || {}) };
+  for (const review of reviews) {
+    const id = reviewExternalId(review);
+    if (id && !initialStatuses[id]) initialStatuses[id] = "pending";
+  }
+
   await chrome.storage.session.set({
     [STORAGE_KEYS.cancelRequested]: false,
     [STORAGE_KEYS.progress]: {
@@ -502,6 +551,7 @@ async function deliverPending() {
       phase: "sending",
       canRetry: false,
       reviewsCollected: reviews.length,
+      reviewStatuses: initialStatuses,
       message: "Enviando reviews a Remesita…",
       detail: ""
     }
@@ -509,7 +559,7 @@ async function deliverPending() {
 
   const result = await ingestMany({
     reviews,
-    statuses: pending.statuses || {},
+    statuses: initialStatuses,
     token: auth.token,
     enqueueAnalysis: settings.enqueueAnalysis !== false,
     concurrency: CONFIG.remesita.concurrency,
@@ -530,6 +580,7 @@ async function deliverPending() {
           pages: pending.pages ?? previous.pages ?? 0,
           total: pending.total ?? previous.total ?? null,
           reviewsCollected: reviews.length,
+          reviewStatuses: snapshot.statuses,
           ...progressCounts(snapshot),
           message: `Enviadas ${snapshot.sent} · duplicadas ${snapshot.duplicates} · pendientes ${snapshot.pending}`
         }
@@ -557,6 +608,7 @@ async function deliverPending() {
     pages: pending.pages ?? previous.pages ?? 0,
     total: pending.total ?? previous.total ?? null,
     reviewsCollected: reviews.length,
+    reviewStatuses: result.statuses,
     ...progressCounts(result),
     finishedAt: new Date().toISOString()
   };

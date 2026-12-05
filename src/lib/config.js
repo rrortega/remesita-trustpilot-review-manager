@@ -36,6 +36,7 @@ export const CONFIG = {
      */
     searchPath: "/v1/private/business-units/{businessUnitId}/servicereviews/search",
     searchMarker: "/servicereviews/search",
+    replyPath: "/v1/private/reviews/{reviewId}/reply",
     query: {
       /** Sent verbatim when the user did not set that end of the range. */
       fromDate: "undefined",

@@ -10,15 +10,28 @@
 
   const PAGE = "remesita-page";
   const EXT = "remesita-extension";
+  const CHECK_POLL_MS = 5 * 60 * 1000;
   const pending = new Map();
   let libPromise = null;
+  let nunitoLoadPromise = null;
+  let lastUrl = window.location.href;
+  let checkInFlight = false;
+  let checkTimer = null;
+  let pollTimer = null;
+  let activeDetection = null;
+  let bannerDismissedKey = null;
+  let bannerInitiated = false;
+  let bannerState = "hidden"; // "hidden" | "prompt" | "running" | "result"
+  let bannerHost = null;
+  let bannerRefs = null;
+  let analyzerController = null;
 
   function loadLib() {
     if (!libPromise) libPromise = import(chrome.runtime.getURL("src/lib/index.js"));
     return libPromise;
   }
 
-  function pageFetch(url, { headers }) {
+  function pageFetch(url, { method = "GET", headers, body } = {}) {
     const id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -28,7 +41,7 @@
         reject(error);
       }, 30000);
       pending.set(id, { resolve, reject, timer });
-      window.postMessage({ source: EXT, type: "fetch", id, url, headers }, window.location.origin);
+      window.postMessage({ source: EXT, type: "fetch", id, url, method, headers, body }, window.location.origin);
     });
   }
 
@@ -89,6 +102,10 @@
         analyzerController.setReviews(nextList);
       }
     }
+    if (area === "local" && changes.syncedIds) {
+      const nextIds = Array.isArray(changes.syncedIds.newValue) ? changes.syncedIds.newValue : [];
+      analyzerController?.setSyncedIds(nextIds);
+    }
     if (area === "session" && changes.trustpilotSession) {
       const next = changes.trustpilotSession.newValue;
       if (next?.authorization && next?.businessUnitId && !activeDetection && !checkInFlight) {
@@ -96,7 +113,9 @@
       }
     }
     if (area === "session" && changes.progress) {
-      syncBannerFromProgress(changes.progress.newValue);
+      const nextProgress = changes.progress.newValue || null;
+      analyzerController?.setProgress(nextProgress);
+      syncBannerFromProgress(nextProgress);
     }
   });
 
@@ -432,6 +451,9 @@
         limitFellBack: Boolean(flags.limitFellBack),
         datesFellBack: Boolean(flags.datesFellBack),
         pending: prepared.length,
+        reviewStatuses: prepared.length
+          ? Object.fromEntries(prepared.map((r) => [String(r.id), "pending"]))
+          : {},
         message: prepared.length
           ? `Se recolectaron ${prepared.length} reviews. Enviando…`
           : "No hay reviews nuevas para enviar.",
@@ -561,18 +583,6 @@
 
   /* ---- Proactive /reviews detection and in-page Remesita banner ---- */
 
-  const CHECK_POLL_MS = 5 * 60 * 1000;
-  let lastUrl = window.location.href;
-  let checkInFlight = false;
-  let checkTimer = null;
-  let pollTimer = null;
-  let activeDetection = null;
-  let bannerDismissedKey = null;
-  let bannerInitiated = false;
-  let bannerState = "hidden"; // "hidden" | "prompt" | "running" | "result"
-  let bannerHost = null;
-  let bannerRefs = null;
-
   function formatReviewDate(iso) {
     if (!iso) return "";
     const time = Date.parse(iso);
@@ -610,28 +620,72 @@
     return null;
   }
 
+  function ensureNunitoSansFont() {
+    if (nunitoLoadPromise) return nunitoLoadPromise;
+    if (typeof FontFace !== "function" || !document?.fonts?.add) return Promise.resolve();
+
+    const descriptors = [
+      {
+        path: "fonts/nunito-sans-latin-ext.woff2",
+        unicodeRange: "U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF",
+      },
+      {
+        path: "fonts/nunito-sans-latin.woff2",
+        unicodeRange: "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+      },
+    ];
+
+    nunitoLoadPromise = Promise.all(
+      descriptors.map(async ({ path, unicodeRange }) => {
+        const res = await fetch(chrome.runtime.getURL(path));
+        if (!res.ok) throw new Error(`Failed to fetch ${path}: ${res.status}`);
+        const buffer = await res.arrayBuffer();
+        const face = new FontFace("Nunito Sans", buffer, {
+          style: "normal",
+          weight: "400 800",
+          stretch: "100%",
+          display: "swap",
+          unicodeRange,
+        });
+        document.fonts.add(face);
+        await face.load();
+      })
+    ).catch((err) => {
+      nunitoLoadPromise = null;
+      console.warn("[Remesita] Failed to load Nunito Sans font face:", err);
+    });
+
+    return nunitoLoadPromise;
+  }
+
   function ensureBanner() {
     if (bannerHost && bannerRefs) return bannerRefs;
     const rootTarget = document.documentElement || document.body;
     if (!rootTarget) return null;
+    void ensureNunitoSansFont();
 
     bannerHost = document.createElement("div");
     bannerHost.id = "remesita-review-prompt-host";
-    bannerHost.style.cssText = "all: initial; position: fixed; right: 20px; bottom: 20px; z-index: 2147483647; display: block;";
+    bannerHost.style.cssText = "position: fixed; right: 20px; bottom: 20px; z-index: 2147483647; display: block;";
     const shadow = bannerHost.attachShadow({ mode: "open" });
 
     const style = document.createElement("style");
     style.textContent = `
       :host {
-        all: initial;
-        font-family: "DM Sans", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+        font-family: "Nunito Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
         color: #0b2c38;
+        font-size: 14px;
+        line-height: 1.4;
       }
       *, *::before, *::after { box-sizing: border-box; }
+      button, input, textarea, select { font-family: inherit; }
       [hidden] { display: none !important; }
       .card {
         width: 368px;
         max-width: calc(100vw - 32px);
+        font-family: "Nunito Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
         background: #ffffff;
         border: 1.5px solid #00677e;
         border-radius: 12px;
@@ -1085,6 +1139,10 @@
 
   function syncBannerFromProgress(progress) {
     if (!progress) return;
+    if (analyzerController?.isOpen()) {
+      unmountBanner();
+      return;
+    }
     if (bannerHost || bannerInitiated) {
       renderBannerProgress(progress);
     }
@@ -1185,9 +1243,8 @@
     }, delayMs);
   }
 
-  let analyzerController = null;
-
   function ensureAnalyzerController(lib) {
+    ensureNunitoSansFont();
     if (analyzerController) return analyzerController;
     analyzerController = lib.createProAnalyzerController({
       getLogoUrl: () => chrome.runtime.getURL("icons/logo.svg"),
@@ -1203,15 +1260,91 @@
           return { ok: false, message: error?.message || "No se pudo conectar con Remesita." };
         }
       },
+      onPublishReply: async ({ review, message }) => {
+        try {
+          let session = await readSession();
+          if (!lib.hasSession(session)) {
+            window.postMessage({ source: EXT, type: "hello" }, window.location.origin);
+            await sleep(300);
+            session = await readSession();
+          }
+          const publishRes = await lib.publishTrustpilotReply({
+            reviewId: review?.id,
+            message,
+            authorization: session?.authorization,
+            replayHeaders: session?.replayHeaders,
+            fetchImpl: pageFetch
+          });
+          if (!publishRes.ok) {
+            if (publishRes.code === "TOKEN_EXPIRED") {
+              await callState("clear-auth");
+            }
+            return publishRes;
+          }
+
+          const updatedReview = {
+            ...review,
+            hasReply: true,
+            reply: {
+              text: publishRes.replyText,
+              date: publishRes.repliedAt,
+              authorName: null
+            }
+          };
+
+          const stored = await chrome.storage.local.get(lib.STORAGE_KEYS.scannedReviews);
+          const existing = Array.isArray(stored[lib.STORAGE_KEYS.scannedReviews])
+            ? stored[lib.STORAGE_KEYS.scannedReviews]
+            : [];
+          const merged = lib.mergeScannedReviews(existing, [updatedReview]);
+          await chrome.storage.local.set({ [lib.STORAGE_KEYS.scannedReviews]: merged });
+          analyzerController?.setReviews(merged);
+
+          let syncRes = null;
+          try {
+            syncRes = await chrome.runtime.sendMessage({
+              type: "sync-review-reply",
+              review: updatedReview
+            });
+          } catch {
+            syncRes = { ok: false };
+          }
+
+          return {
+            ok: true,
+            repliedAt: publishRes.repliedAt,
+            replyText: publishRes.replyText,
+            syncedToRemesita: Boolean(syncRes?.ok)
+          };
+        } catch (error) {
+          return { ok: false, message: error?.message || "No se pudo publicar la respuesta en Trustpilot." };
+        }
+      },
+      onStopCollect: async () => {
+        try {
+          await chrome.runtime.sendMessage({ type: "stop" });
+        } catch {
+          /* ignore */
+        }
+      },
       onRescan: async () => {
         try {
-          analyzerController?.collapse();
           const res = await chrome.runtime.sendMessage({ type: "collect", send: true, onlyNew: false });
           if (!res?.ok) {
-            analyzerController?.open();
+            analyzerController?.setProgress({
+              phase: "error",
+              message: lib.errorMessage(res?.code || "SEND"),
+              detail: res?.message || "",
+              finishedAt: new Date().toISOString()
+            });
           }
-        } catch {
-          analyzerController?.open();
+        } catch (error) {
+          analyzerController?.setProgress({
+            phase: "error",
+            message: lib.errorMessage("SEND"),
+            detail: error?.message || "No se pudo iniciar el escaneo.",
+            finishedAt: new Date().toISOString()
+          });
         }
       },
       onExportJson: (items) => {
@@ -1227,6 +1360,25 @@
       }
     });
     return analyzerController;
+  }
+
+  async function hydrateAnalyzerSyncState(lib, ctrl) {
+    if (!ctrl) return;
+    try {
+      const localStored = await chrome.storage.local.get(lib.STORAGE_KEYS.syncedIds);
+      const ids = Array.isArray(localStored?.[lib.STORAGE_KEYS.syncedIds])
+        ? localStored[lib.STORAGE_KEYS.syncedIds]
+        : [];
+      ctrl.setSyncedIds(ids);
+    } catch {
+      /* ignore */
+    }
+    try {
+      const sessionStored = await chrome.storage.session.get(lib.STORAGE_KEYS.progress);
+      ctrl.setProgress(sessionStored?.[lib.STORAGE_KEYS.progress] || null);
+    } catch {
+      /* ignore */
+    }
   }
 
   function destroyAnalyzer() {
@@ -1245,7 +1397,9 @@
       list = Array.isArray(stored[lib.STORAGE_KEYS.scannedReviews]) ? stored[lib.STORAGE_KEYS.scannedReviews] : [];
     }
     if (!list.length) return;
-    ensureAnalyzerController(lib).open(list);
+    const ctrl = ensureAnalyzerController(lib);
+    await hydrateAnalyzerSyncState(lib, ctrl);
+    ctrl.open(list);
   }
 
   async function showAnalyzerPillIfCached(lib) {
@@ -1255,6 +1409,7 @@
     const list = Array.isArray(stored[lib.STORAGE_KEYS.scannedReviews]) ? stored[lib.STORAGE_KEYS.scannedReviews] : [];
     if (!list.length) return;
     const ctrl = ensureAnalyzerController(lib);
+    await hydrateAnalyzerSyncState(lib, ctrl);
     if (!ctrl.isOpen()) {
       ctrl.collapse(list);
     }

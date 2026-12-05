@@ -22,32 +22,43 @@
     const EXT = "remesita-extension";
     const API_HOST = "api.trustpilot.com";
     const SEARCH_MARKER = "/servicereviews/search";
+    const REPLY_PATH_RE = /^\/v1\/private\/reviews\/[a-f0-9]{24}\/reply$/i;
     const nativeFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
 
     function post(payload) {
       window.postMessage({ source: PAGE, ...payload }, window.location.origin);
     }
 
-    function allowedSearchUrl(url) {
+    function allowedRequest(url, method) {
       try {
         const parsed = new URL(url, window.location.href);
-        return parsed.origin === `https://${API_HOST}` && parsed.pathname.includes(SEARCH_MARKER);
+        if (parsed.origin !== `https://${API_HOST}`) return false;
+        if (method === "GET") return parsed.pathname.includes(SEARCH_MARKER);
+        if (method === "POST") return REPLY_PATH_RE.test(parsed.pathname);
+        return false;
       } catch {
         return false;
       }
     }
 
-    function replayHeaders(incoming) {
+    function replayHeaders(incoming, method) {
       const headers = new Headers();
       const source = incoming && typeof incoming === "object" ? incoming : {};
       for (const [key, value] of Object.entries(source)) {
         if (value == null || value === "") continue;
         const name = String(key).toLowerCase();
-        if (name === "authorization" || name === "apikey" || name === "accept" || name.startsWith("x-")) {
+        if (
+          name === "authorization"
+          || name === "apikey"
+          || name === "accept"
+          || name.startsWith("x-")
+          || (method === "POST" && name === "content-type")
+        ) {
           headers.set(name, String(value));
         }
       }
       if (!headers.has("accept")) headers.set("accept", "application/json");
+      if (method === "POST" && !headers.has("content-type")) headers.set("content-type", "application/json");
       return headers;
     }
 
@@ -56,16 +67,22 @@
       const data = event.data;
       if (!data || data.source !== EXT) return;
       if (data.type !== "fetch" || !nativeFetch) return;
-      if (!allowedSearchUrl(data.url)) {
-        post({ type: "fetch-result", id: data.id, ok: false, error: "URL not allowed" });
+      const method = String(data.method || "GET").toUpperCase();
+      if (!allowedRequest(data.url, method)) {
+        post({ type: "fetch-result", id: data.id, ok: false, error: "URL or method not allowed" });
         return;
       }
 
-      nativeFetch(data.url, {
-        method: "GET",
+      const fetchInit = {
+        method,
         credentials: "omit",
-        headers: replayHeaders(data.headers)
-      })
+        headers: replayHeaders(data.headers, method)
+      };
+      if (method === "POST" && data.body !== undefined) {
+        fetchInit.body = typeof data.body === "string" ? data.body : JSON.stringify(data.body);
+      }
+
+      nativeFetch(data.url, fetchInit)
         .then(async (response) => {
           const text = await response.text();
           let body = null;

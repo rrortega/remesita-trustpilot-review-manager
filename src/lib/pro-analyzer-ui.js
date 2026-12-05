@@ -27,13 +27,18 @@ function renderStarsText(stars) {
 export function createProAnalyzerController({
   getLogoUrl = () => "",
   onGenerateReply = async () => ({ ok: false, message: "No disponible" }),
+  onPublishReply = async () => ({ ok: false, message: "No disponible" }),
   onRescan = async () => {},
+  onStopCollect = async () => {},
   onExportJson = () => {}
 } = {}) {
   let host = null;
   let shadow = null;
   let mode = "destroyed"; // "destroyed" | "collapsed" | "open"
   let reviews = [];
+  let syncProgress = null;
+  let syncBannerDismissedKey = null;
+  let syncedIdSet = new Set();
   let state = {
     replyFilter: "all",
     starFilter: "all",
@@ -41,9 +46,102 @@ export function createProAnalyzerController({
     sort: "newest",
     visibleCount: PAGE_SIZE
   };
-  const drafts = new Map(); // id -> { open, loading, text, error, copied }
+  const drafts = new Map(); // id -> { open, loading, publishing, text, error, notice, copied }
 
   let refs = null;
+  let scrollLockState = null;
+
+  function progressKey(progress) {
+    return `${progress?.phase || ""}:${progress?.startedAt || ""}:${progress?.finishedAt || ""}`;
+  }
+
+  function resolveReviewSyncStatus(reviewId) {
+    const id = reviewId == null ? "" : String(reviewId);
+    const live = id ? syncProgress?.reviewStatuses?.[id] : null;
+    if (live === "sending") return { kind: "sending", label: "Enviando…" };
+    if (live === "sent") return { kind: "sent", label: "✓ Enviado" };
+    if (live === "duplicate") return { kind: "duplicate", label: "✓ Ya enviado" };
+    if (live === "failed") return { kind: "failed", label: "Error al enviar" };
+    if (live === "pending" && (syncProgress?.phase === "sending" || syncProgress?.phase === "collecting")) {
+      return { kind: "pending", label: "En cola" };
+    }
+    if (id && syncedIdSet.has(id)) return { kind: "synced", label: "✓ Enviado" };
+    return null;
+  }
+
+  function applySyncBadge(card, badgeEl, status) {
+    if (!badgeEl) return;
+    if (!status) {
+      badgeEl.hidden = true;
+      badgeEl.className = "sync-badge";
+      badgeEl.textContent = "";
+      card?.classList?.toggle("sync-sending", false);
+      return;
+    }
+    badgeEl.hidden = false;
+    badgeEl.className = `sync-badge sync-${status.kind}`;
+    badgeEl.textContent = status.label;
+    card?.classList?.toggle("sync-sending", status.kind === "sending");
+  }
+
+  function updateCardSyncBadges() {
+    if (!refs?.cards) return;
+    const children = refs.cards.children || [];
+    for (const card of children) {
+      const id = card?.dataset?.reviewId;
+      if (!id) continue;
+      const badgeEl = card.querySelector("[data-sync-badge]");
+      if (!badgeEl) continue;
+      applySyncBadge(card, badgeEl, resolveReviewSyncStatus(id));
+    }
+  }
+
+  function captureProp(el, prop) {
+    return {
+      value: el.style.getPropertyValue(prop),
+      priority: el.style.getPropertyPriority(prop)
+    };
+  }
+
+  function restoreProp(el, prop, saved) {
+    if (!el?.style || !saved) return;
+    if (saved.value) el.style.setProperty(prop, saved.value, saved.priority || "");
+    else el.style.removeProperty(prop);
+  }
+
+  function setPageScrollLock(locked) {
+    const docEl = typeof document !== "undefined" ? document.documentElement : null;
+    const body = typeof document !== "undefined" ? document.body : null;
+
+    if (locked) {
+      if (scrollLockState || !docEl?.style) return;
+      scrollLockState = {
+        docEl,
+        docOverflow: captureProp(docEl, "overflow"),
+        docOverscroll: captureProp(docEl, "overscroll-behavior"),
+        body,
+        bodyOverflow: body?.style ? captureProp(body, "overflow") : null,
+        bodyOverscroll: body?.style ? captureProp(body, "overscroll-behavior") : null
+      };
+      docEl.style.setProperty("overflow", "hidden", "important");
+      docEl.style.setProperty("overscroll-behavior", "none", "important");
+      if (body?.style) {
+        body.style.setProperty("overflow", "hidden", "important");
+        body.style.setProperty("overscroll-behavior", "none", "important");
+      }
+      return;
+    }
+
+    if (!scrollLockState) return;
+    const saved = scrollLockState;
+    scrollLockState = null;
+    restoreProp(saved.docEl, "overflow", saved.docOverflow);
+    restoreProp(saved.docEl, "overscroll-behavior", saved.docOverscroll);
+    if (saved.body) {
+      restoreProp(saved.body, "overflow", saved.bodyOverflow);
+      restoreProp(saved.body, "overscroll-behavior", saved.bodyOverscroll);
+    }
+  }
 
   function ensureHost() {
     if (host && shadow && refs) return refs;
@@ -52,17 +150,20 @@ export function createProAnalyzerController({
 
     host = document.createElement("div");
     host.id = "remesita-pro-analyzer-host";
-    host.style.cssText = "all: initial; position: fixed; inset: 0; z-index: 2147483640; pointer-events: none;";
+    host.style.cssText = "position: fixed; inset: 0; z-index: 2147483640; pointer-events: none;";
     shadow = host.attachShadow({ mode: "open" });
 
     const style = document.createElement("style");
     style.textContent = `
       :host {
-        all: initial;
-        font-family: "DM Sans", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+        font-family: "Nunito Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
         color: #0b2c38;
+        font-size: 14px;
+        line-height: 1.45;
       }
       *, *::before, *::after { box-sizing: border-box; }
+      button, input, select, textarea { font-family: inherit; }
       [hidden] { display: none !important; }
 
       .launcher {
@@ -80,7 +181,8 @@ export function createProAnalyzerController({
         padding: 9px 15px 9px 10px;
         box-shadow: 0 14px 30px -8px rgba(7, 23, 31, 0.42);
         cursor: pointer;
-        font: inherit;
+        font-family: "Nunito Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
         font-size: 13px;
         font-weight: 700;
       }
@@ -104,10 +206,13 @@ export function createProAnalyzerController({
         position: fixed;
         inset: 0;
         pointer-events: auto;
+        font-family: "Nunito Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
         background: radial-gradient(ellipse 80% 35% at 50% -10%, rgba(86, 198, 230, 0.22) 0%, transparent 70%), #ecf2f5;
         display: grid;
-        grid-template-rows: auto 1fr;
+        grid-template-rows: auto auto 1fr;
         overflow: hidden;
+        overscroll-behavior: contain;
       }
 
       .topbar {
@@ -176,10 +281,127 @@ export function createProAnalyzerController({
       .btn-outline-light:hover:not(:disabled) { background: rgba(86, 198, 230, 0.14); }
       .btn-secondary { background: #ffffff; color: #00677e; border-color: #00677e; }
       .btn-secondary:hover:not(:disabled) { background: #e2f4f8; }
+      .btn-xs { font-size: 12px; padding: 4px 10px; border-radius: 6px; }
+
+      .sync-panel {
+        background: #ffffff;
+        border: 1.5px solid #9ad8ea;
+        border-radius: 10px;
+        padding: 10px 14px;
+        display: grid;
+        gap: 8px;
+        box-shadow: 0 4px 12px -8px rgba(11, 44, 56, 0.14);
+      }
+      .sync-panel[data-phase="done"] {
+        border-color: #86efac;
+        background: #f0fdf4;
+      }
+      .sync-panel[data-phase="stopped"] {
+        border-color: #fcd34d;
+        background: #fffbeb;
+      }
+      .sync-panel[data-phase="error"] {
+        border-color: #fca5a5;
+        background: #fef2f2;
+      }
+      .sync-panel-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .sync-panel-info {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .sync-phase-pill {
+        font-size: 11px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: #e2f4f8;
+        color: #00677e;
+        border: 1px solid #9ad8ea;
+      }
+      .sync-panel[data-phase="done"] .sync-phase-pill {
+        background: #dcfce7;
+        color: #15803d;
+        border-color: #86efac;
+      }
+      .sync-panel[data-phase="stopped"] .sync-phase-pill {
+        background: #fef3c7;
+        color: #b45309;
+        border-color: #fcd34d;
+      }
+      .sync-panel[data-phase="error"] .sync-phase-pill {
+        background: #fee2e2;
+        color: #b91c1c;
+        border-color: #fca5a5;
+      }
+      .sync-message {
+        font-size: 13px;
+        font-weight: 700;
+        color: #0b2c38;
+      }
+      .sync-panel-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .sync-bar {
+        position: relative;
+        height: 6px;
+        border-radius: 999px;
+        background: #dce9ef;
+        overflow: hidden;
+      }
+      .sync-bar-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #00677e 0%, #56c6e6 100%);
+        transition: width 180ms ease;
+      }
+      .sync-bar[data-indeterminate="true"] .sync-bar-fill {
+        position: absolute;
+        left: 0;
+        width: 38%;
+        animation: remesita-indeterminate 1.2s ease-in-out infinite;
+      }
+      @keyframes remesita-indeterminate {
+        0% { transform: translateX(-100%); }
+        100% { transform: translateX(300%); }
+      }
+      .sync-meta {
+        font-size: 12px;
+        color: #254b59;
+      }
+
+      .pinned-header {
+        padding: 16px 24px 12px;
+        border-bottom: 1px solid #d4e3ea;
+        background: rgba(236, 242, 245, 0.94);
+        backdrop-filter: blur(8px);
+        box-shadow: 0 6px 16px -12px rgba(11, 44, 56, 0.25);
+        z-index: 2;
+        max-height: 55vh;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+      }
+      .pinned-header .container {
+        gap: 12px;
+      }
 
       .body {
+        min-height: 0;
         overflow-y: auto;
-        padding: 20px 24px 48px;
+        overscroll-behavior: contain;
+        padding: 16px 24px 48px;
       }
       .container {
         max-width: 1180px;
@@ -231,7 +453,7 @@ export function createProAnalyzerController({
       }
       .star-row {
         display: grid;
-        grid-template-columns: 28px 1fr 30px;
+        grid-template-columns: 28px 1fr minmax(30px, auto);
         align-items: center;
         gap: 6px;
         font-size: 11.5px;
@@ -244,15 +466,23 @@ export function createProAnalyzerController({
         text-align: left;
       }
       .star-track {
+        display: block;
+        width: 100%;
         height: 6px;
         background: #dce9ef;
         border-radius: 99px;
         overflow: hidden;
       }
       .star-fill {
+        display: block;
         height: 100%;
         background: #00677e;
         border-radius: 99px;
+      }
+      .star-count {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        color: #254b59;
       }
 
       .toolbar {
@@ -335,6 +565,10 @@ export function createProAnalyzerController({
       .review-card.critical {
         border-left: 4px solid #d97706;
       }
+      .review-card.sync-sending {
+        border-color: #00677e;
+        box-shadow: 0 0 0 3px rgba(86, 198, 230, 0.28), 0 4px 12px -8px rgba(11, 44, 56, 0.18);
+      }
       .card-head {
         display: flex;
         align-items: flex-start;
@@ -384,6 +618,43 @@ export function createProAnalyzerController({
         background: #fef3e2;
         border: 1px solid #f2d19e;
         color: #92520e;
+      }
+      .sync-badge {
+        font-size: 11.5px;
+        font-weight: 700;
+        padding: 3px 9px;
+        border-radius: 999px;
+      }
+      .sync-badge.sync-pending {
+        background: #f1f5f9;
+        border: 1px solid #cbd5e1;
+        color: #475569;
+      }
+      .sync-badge.sync-sending {
+        background: #e0f2fe;
+        border: 1px solid #38bdf8;
+        color: #0369a1;
+        animation: remesita-sending-pulse 1.2s ease-in-out infinite;
+      }
+      .sync-badge.sync-sent {
+        background: #dcfce7;
+        border: 1px solid #86efac;
+        color: #15803d;
+      }
+      .sync-badge.sync-duplicate,
+      .sync-badge.sync-synced {
+        background: #e6f6f9;
+        border: 1px solid #9ad8ea;
+        color: #00677e;
+      }
+      .sync-badge.sync-failed {
+        background: #fee2e2;
+        border: 1px solid #fca5a5;
+        color: #b91c1c;
+      }
+      @keyframes remesita-sending-pulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.65; }
       }
       .review-title {
         margin: 0;
@@ -454,6 +725,16 @@ export function createProAnalyzerController({
         color: #b4232c;
         font-weight: 600;
       }
+      .composer-notice {
+        margin: 0;
+        padding: 7px 10px;
+        border-radius: 6px;
+        background: #e2f4f8;
+        border: 1px solid #9ad8ea;
+        color: #00677e;
+        font-size: 12.5px;
+        font-weight: 650;
+      }
       .composer-actions {
         display: flex;
         align-items: center;
@@ -497,8 +778,22 @@ export function createProAnalyzerController({
             <button class="btn btn-outline-light btn-collapse" type="button">Ver Trustpilot original</button>
           </div>
         </header>
-        <div class="body">
+        <div class="pinned-header">
           <div class="container">
+            <section class="sync-panel" hidden>
+              <div class="sync-panel-top">
+                <div class="sync-panel-info">
+                  <span class="sync-phase-pill"></span>
+                  <span class="sync-message"></span>
+                </div>
+                <div class="sync-panel-actions">
+                  <button class="btn btn-secondary btn-xs btn-stop-sync" type="button" hidden>Detener</button>
+                  <button class="btn btn-secondary btn-xs btn-dismiss-sync" type="button" hidden>Cerrar</button>
+                </div>
+              </div>
+              <div class="sync-bar" hidden><div class="sync-bar-fill"></div></div>
+              <div class="sync-meta" hidden></div>
+            </section>
             <section class="kpi-grid"></section>
             <section class="toolbar">
               <div class="pills">
@@ -526,6 +821,10 @@ export function createProAnalyzerController({
               </div>
             </section>
             <p class="count-line"></p>
+          </div>
+        </div>
+        <div class="body">
+          <div class="container">
             <section class="cards"></section>
             <div class="load-more-row" hidden>
               <button class="btn btn-secondary btn-load-more" type="button">Cargar más</button>
@@ -550,6 +849,14 @@ export function createProAnalyzerController({
       rescanBtn: wrapper.querySelector(".btn-rescan"),
       exportBtn: wrapper.querySelector(".btn-export"),
       collapseBtn: wrapper.querySelector(".btn-collapse"),
+      syncPanel: wrapper.querySelector(".sync-panel"),
+      syncPhasePill: wrapper.querySelector(".sync-phase-pill"),
+      syncMessage: wrapper.querySelector(".sync-message"),
+      stopSyncBtn: wrapper.querySelector(".btn-stop-sync"),
+      dismissSyncBtn: wrapper.querySelector(".btn-dismiss-sync"),
+      syncBar: wrapper.querySelector(".sync-bar"),
+      syncBarFill: wrapper.querySelector(".sync-bar-fill"),
+      syncMeta: wrapper.querySelector(".sync-meta"),
       kpiGrid: wrapper.querySelector(".kpi-grid"),
       pills: Array.from(wrapper.querySelectorAll(".pill")),
       starSelect: wrapper.querySelector(".star-select"),
@@ -571,6 +878,13 @@ export function createProAnalyzerController({
     });
     refs.rescanBtn.addEventListener("click", () => {
       void onRescan();
+    });
+    refs.stopSyncBtn.addEventListener("click", () => {
+      void onStopCollect();
+    });
+    refs.dismissSyncBtn.addEventListener("click", () => {
+      syncBannerDismissedKey = progressKey(syncProgress);
+      renderSyncPanel();
     });
     refs.exportBtn.addEventListener("click", () => {
       onExportJson(reviews);
@@ -692,7 +1006,7 @@ export function createProAnalyzerController({
     bars.className = "star-bars";
     for (let star = 5; star >= 1; star -= 1) {
       const count = stats.starsDistribution[star] || 0;
-      const pct = stats.total > 0 ? Math.round((count / stats.total) * 100) : 0;
+      const pct = stats.total > 0 ? (count > 0 ? Math.max(2, Math.round((count / stats.total) * 100)) : 0) : 0;
       const row = document.createElement("button");
       row.type = "button";
       row.className = "star-row";
@@ -705,6 +1019,7 @@ export function createProAnalyzerController({
       fill.style.width = `${pct}%`;
       track.appendChild(fill);
       const countEl = document.createElement("span");
+      countEl.className = "star-count";
       countEl.textContent = String(count);
       row.append(starLbl, track, countEl);
       row.addEventListener("click", () => {
@@ -727,11 +1042,24 @@ export function createProAnalyzerController({
     refs.sortSelect.value = state.sort;
   }
 
+  function getDraft(id) {
+    return drafts.get(id) || {
+      open: false,
+      loading: false,
+      publishing: false,
+      text: "",
+      error: "",
+      notice: "",
+      copied: false
+    };
+  }
+
   async function triggerGenerate(review) {
-    const entry = drafts.get(review.id) || { open: true, loading: false, text: "", error: "", copied: false };
+    const entry = getDraft(review.id);
     entry.open = true;
     entry.loading = true;
     entry.error = "";
+    entry.notice = "";
     entry.copied = false;
     drafts.set(review.id, entry);
     renderList();
@@ -757,6 +1085,38 @@ export function createProAnalyzerController({
     renderList();
   }
 
+  async function triggerPublish(review) {
+    const entry = getDraft(review.id);
+    const message = String(entry.text || "").trim();
+    if (!message || entry.publishing || entry.loading) return;
+
+    entry.open = true;
+    entry.publishing = true;
+    entry.error = "";
+    entry.notice = "";
+    drafts.set(review.id, entry);
+    renderList();
+
+    try {
+      const result = await onPublishReply({ review, message });
+      entry.publishing = false;
+      if (result?.ok) {
+        entry.notice = result.syncedToRemesita
+          ? "✓ Publicada en Trustpilot y sincronizada con Remesita."
+          : "✓ Publicada en Trustpilot (no se pudo sincronizar con Remesita todavía).";
+        drafts.set(review.id, entry);
+        render();
+        return;
+      }
+      entry.error = result?.message || "No se pudo publicar la respuesta en Trustpilot.";
+    } catch (error) {
+      entry.publishing = false;
+      entry.error = error?.message || "No se pudo publicar la respuesta en Trustpilot.";
+    }
+    drafts.set(review.id, entry);
+    renderList();
+  }
+
   function buildReviewCard(review) {
     const isReplied = Boolean(review.hasReply || review.reply?.text || review.reply?.date);
     const stars = Number(review.stars);
@@ -764,6 +1124,7 @@ export function createProAnalyzerController({
 
     const card = document.createElement("article");
     card.className = `review-card ${isReplied ? "replied" : "unreplied"} ${isCritical ? "critical" : ""}`.trim();
+    if (review.id != null) card.dataset.reviewId = String(review.id);
 
     const head = document.createElement("div");
     head.className = "card-head";
@@ -797,6 +1158,11 @@ export function createProAnalyzerController({
 
     const badges = document.createElement("div");
     badges.className = "badges";
+    const syncBadge = document.createElement("span");
+    syncBadge.setAttribute("data-sync-badge", "true");
+    applySyncBadge(card, syncBadge, resolveReviewSyncStatus(review.id));
+    badges.appendChild(syncBadge);
+
     const replyBadge = document.createElement("span");
     replyBadge.className = `status-badge ${isReplied ? "replied" : "unreplied"}`;
     replyBadge.textContent = isReplied ? "✓ Respondida" : "Sin respuesta";
@@ -838,10 +1204,12 @@ export function createProAnalyzerController({
     const actions = document.createElement("div");
     actions.className = "card-actions";
     const draft = drafts.get(review.id);
+    const busy = Boolean(draft?.loading || draft?.publishing);
+
     const aiBtn = document.createElement("button");
     aiBtn.type = "button";
     aiBtn.className = isReplied ? "btn btn-secondary" : "btn btn-primary";
-    aiBtn.disabled = Boolean(draft?.loading);
+    aiBtn.disabled = busy;
     aiBtn.textContent = draft?.loading
       ? "Generando respuesta…"
       : (isReplied ? "Sugerir nueva respuesta IA" : "Generar respuesta con IA");
@@ -849,6 +1217,24 @@ export function createProAnalyzerController({
       void triggerGenerate(review);
     });
     actions.appendChild(aiBtn);
+
+    const manualBtn = document.createElement("button");
+    manualBtn.type = "button";
+    manualBtn.className = "btn btn-secondary";
+    manualBtn.disabled = busy;
+    manualBtn.textContent = isReplied ? "Editar respuesta" : "Escribir respuesta";
+    manualBtn.addEventListener("click", () => {
+      const entry = getDraft(review.id);
+      entry.open = true;
+      entry.error = "";
+      entry.notice = "";
+      if (!entry.text && isReplied && review.reply?.text) {
+        entry.text = review.reply.text;
+      }
+      drafts.set(review.id, entry);
+      renderList();
+    });
+    actions.appendChild(manualBtn);
 
     if (review.reviewUrl) {
       const link = document.createElement("a");
@@ -866,13 +1252,9 @@ export function createProAnalyzerController({
       composer.className = "composer";
 
       const textarea = document.createElement("textarea");
-      textarea.placeholder = draft.loading ? "Generando sugerencia con Remesita AI…" : "Respuesta sugerida…";
+      textarea.placeholder = draft.loading ? "Generando sugerencia con Remesita AI…" : "Escribe o edita la respuesta para Trustpilot…";
       textarea.value = draft.text || "";
-      textarea.disabled = Boolean(draft.loading);
-      textarea.addEventListener("input", () => {
-        draft.text = textarea.value;
-        draft.copied = false;
-      });
+      textarea.disabled = busy;
       composer.appendChild(textarea);
 
       if (draft.error) {
@@ -881,15 +1263,43 @@ export function createProAnalyzerController({
         errEl.textContent = draft.error;
         composer.appendChild(errEl);
       }
+      if (draft.notice) {
+        const noticeEl = document.createElement("p");
+        noticeEl.className = "composer-notice";
+        noticeEl.textContent = draft.notice;
+        composer.appendChild(noticeEl);
+      }
 
       const compActions = document.createElement("div");
       compActions.className = "composer-actions";
 
+      const hasText = Boolean(String(draft.text || "").trim());
+
+      const publishBtn = document.createElement("button");
+      publishBtn.type = "button";
+      publishBtn.className = "btn btn-primary";
+      publishBtn.disabled = busy || !hasText;
+      publishBtn.textContent = draft.publishing
+        ? "Publicando en Trustpilot…"
+        : (isReplied ? "Actualizar respuesta en Trustpilot" : "Publicar en Trustpilot");
+      publishBtn.addEventListener("click", () => {
+        void triggerPublish(review);
+      });
+
+      const regenBtn = document.createElement("button");
+      regenBtn.type = "button";
+      regenBtn.className = "btn btn-secondary";
+      regenBtn.disabled = busy;
+      regenBtn.textContent = "Regenerar con IA";
+      regenBtn.addEventListener("click", () => {
+        void triggerGenerate(review);
+      });
+
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
-      copyBtn.className = "btn btn-primary";
-      copyBtn.disabled = Boolean(draft.loading) || !String(draft.text || "").trim();
-      copyBtn.textContent = draft.copied ? "¡Copiada!" : "Copiar respuesta";
+      copyBtn.className = "btn btn-secondary";
+      copyBtn.disabled = busy || !hasText;
+      copyBtn.textContent = draft.copied ? "¡Copiada!" : "Copiar";
       copyBtn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(draft.text || "");
@@ -900,25 +1310,25 @@ export function createProAnalyzerController({
         }
       });
 
-      const regenBtn = document.createElement("button");
-      regenBtn.type = "button";
-      regenBtn.className = "btn btn-secondary";
-      regenBtn.disabled = Boolean(draft.loading);
-      regenBtn.textContent = "Regenerar";
-      regenBtn.addEventListener("click", () => {
-        void triggerGenerate(review);
-      });
-
       const hideBtn = document.createElement("button");
       hideBtn.type = "button";
       hideBtn.className = "btn btn-secondary";
+      hideBtn.disabled = Boolean(draft.publishing);
       hideBtn.textContent = "Cerrar borrador";
       hideBtn.addEventListener("click", () => {
         draft.open = false;
         renderList();
       });
 
-      compActions.append(copyBtn, regenBtn, hideBtn);
+      textarea.addEventListener("input", () => {
+        draft.text = textarea.value;
+        draft.copied = false;
+        const canSend = Boolean(draft.text.trim());
+        publishBtn.disabled = busy || !canSend;
+        copyBtn.disabled = busy || !canSend;
+      });
+
+      compActions.append(publishBtn, regenBtn, copyBtn, hideBtn);
       composer.appendChild(compActions);
       card.appendChild(composer);
     }
@@ -951,20 +1361,104 @@ export function createProAnalyzerController({
     refs.loadMoreRow.hidden = filtered.length <= slice.length;
   }
 
+  function renderSyncPanel() {
+    if (!refs) return;
+    const progress = syncProgress;
+    const phase = progress?.phase || "";
+    const running = phase === "collecting" || phase === "sending";
+
+    refs.rescanBtn.disabled = running;
+    refs.rescanBtn.textContent = phase === "collecting"
+      ? "Escaneando…"
+      : (phase === "sending" ? "Enviando…" : "Rescanear y enviar");
+
+    const showable = phase === "collecting" || phase === "sending" || phase === "done" || phase === "error" || phase === "stopped";
+    if (!showable || (!running && syncBannerDismissedKey && syncBannerDismissedKey === progressKey(progress))) {
+      refs.syncPanel.hidden = true;
+      return;
+    }
+
+    refs.syncPanel.hidden = false;
+    refs.syncPanel.dataset.phase = phase;
+
+    const pillLabels = {
+      collecting: "Escaneando",
+      sending: "Enviando",
+      done: "Completado",
+      error: "Error",
+      stopped: "Detenido"
+    };
+    refs.syncPhasePill.textContent = pillLabels[phase] || phase;
+    refs.syncMessage.textContent = progress?.message || (
+      phase === "collecting"
+        ? "Recolectando reviews de Trustpilot…"
+        : (phase === "sending" ? "Enviando reviews a Remesita…" : "")
+    );
+
+    refs.stopSyncBtn.hidden = !running;
+    refs.dismissSyncBtn.hidden = running;
+
+    if (running) {
+      refs.syncBar.hidden = false;
+      let ratio = null;
+      if (phase === "collecting") {
+        const total = Number(progress?.total);
+        const collected = Number(progress?.reviewsCollected ?? 0);
+        if (Number.isFinite(total) && total > 0) {
+          ratio = Math.min(100, Math.round((collected / total) * 100));
+        }
+      } else {
+        const total = Number(progress?.reviewsCollected ?? 0);
+        const finished = Number(progress?.sent ?? 0) + Number(progress?.duplicates ?? 0) + Number(progress?.failed ?? 0);
+        if (Number.isFinite(total) && total > 0) {
+          ratio = Math.min(100, Math.round((finished / total) * 100));
+        }
+      }
+      if (ratio != null) {
+        refs.syncBar.dataset.indeterminate = "false";
+        refs.syncBarFill.style.width = `${ratio}%`;
+      } else {
+        refs.syncBar.dataset.indeterminate = "true";
+        refs.syncBarFill.style.width = "";
+      }
+    } else {
+      refs.syncBar.hidden = true;
+      refs.syncBar.dataset.indeterminate = "false";
+      refs.syncBarFill.style.width = "";
+    }
+
+    const metaParts = [];
+    if (progress?.detail) metaParts.push(progress.detail);
+    if (phase === "sending" || phase === "done" || phase === "error" || phase === "stopped") {
+      const sent = Number(progress?.sent ?? 0);
+      const duplicates = Number(progress?.duplicates ?? 0);
+      const sending = Number(progress?.sending ?? 0);
+      const pending = Number(progress?.pending ?? 0);
+      const failed = Number(progress?.failed ?? 0);
+      metaParts.push(`Enviadas: ${sent} · Ya existían: ${duplicates} · En curso: ${sending} · Pendientes: ${Math.max(0, pending - sending)} · Fallidas: ${failed}`);
+    }
+    const metaText = metaParts.filter(Boolean).join(" — ");
+    refs.syncMeta.hidden = !metaText;
+    refs.syncMeta.textContent = metaText;
+  }
+
   function render() {
     if (mode === "destroyed") return;
     if (!ensureHost()) return;
     const stats = computeReviewStats(reviews);
 
     if (mode === "collapsed") {
+      setPageScrollLock(false);
       refs.workspace.hidden = true;
       refs.launcher.hidden = false;
       refs.launcherBadge.textContent = `${stats.unreplied} sin responder`;
       return;
     }
 
+    setPageScrollLock(true);
     refs.launcher.hidden = true;
     refs.workspace.hidden = false;
+    renderSyncPanel();
     renderKpis(stats);
     renderToolbar();
     renderList();
@@ -985,11 +1479,28 @@ export function createProAnalyzerController({
       reviews = Array.isArray(nextReviews) ? nextReviews : [];
       if (mode !== "destroyed") render();
     },
+    setProgress(progress) {
+      syncProgress = progress || null;
+      if (syncProgress?.phase === "collecting" || syncProgress?.phase === "sending") {
+        syncBannerDismissedKey = null;
+      }
+      if (mode === "open" && refs) {
+        renderSyncPanel();
+        updateCardSyncBadges();
+      }
+    },
+    setSyncedIds(ids) {
+      syncedIdSet = new Set((ids || []).map(String));
+      if (mode === "open" && refs) {
+        updateCardSyncBadges();
+      }
+    },
     isOpen() {
       return mode === "open";
     },
     destroy() {
       mode = "destroyed";
+      setPageScrollLock(false);
       if (host) {
         host.remove();
         host = null;

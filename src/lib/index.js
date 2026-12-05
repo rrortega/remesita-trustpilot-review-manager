@@ -37,6 +37,7 @@ export { readCard, domFieldsToRaw, parseStars, stableDomId, extractAuthorFromCar
 export { strings, errorMessage, sourceDetail, endpointHost, deliveryErrorMessage } from "./strings.js";
 export { applyOtpDigits, bindOtpInputs } from "./otp-inputs.js";
 export { isReviewsPageUrl, summarizeReview, newestReviewSummary, detectNewReviews } from "./new-reviews.js";
+export { isTrustpilotReviewId, buildReplyUrl, publishTrustpilotReply } from "./trustpilot-reply.js";
 export { compactReviewForCache, mergeScannedReviews, computeReviewStats, filterAndSortReviews } from "./analyzer.js";
 export { createProAnalyzerController } from "./pro-analyzer-ui.js";
 export { handleStateMessage, describeFailure, reportFailure } from "./bridge-state.js";
