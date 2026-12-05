@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="rm-bg" x1="12" y1="10" x2="116" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#007a94" />
+      <stop offset="55%" stop-color="#00677e" />
+      <stop offset="100%" stop-color="#063b4b" />
+    </linearGradient>
+    <linearGradient id="rm-star" x1="33" y1="43" x2="61" y2="71" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#56c6e6" />
+      <stop offset="100%" stop-color="#0097b8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Remesita primary rounded-square badge -->
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#rm-bg)" />
+  <rect x="7" y="7" width="114" height="114" rx="27" stroke="#56c6e6" stroke-opacity="0.45" stroke-width="2" />
+
+  <!-- Signature turquoise accent dot in top-right -->
+  <circle cx="101" cy="25" r="6" fill="#56c6e6" fill-opacity="0.28" />
+  <circle cx="101" cy="25" r="3.5" fill="#56c6e6" />
+
+  <!-- White review / opinion speech bubble with tail -->
+  <path
+    d="M40 28 H88 A16 16 0 0 1 104 44 V70 A16 16 0 0 1 88 86 H51 L35.5 100.5 C34.1 101.8 32 100.8 32 98.9 V85.2 A16 16 0 0 1 24 70 V44 A16 16 0 0 1 40 28 Z"
+    fill="#ffffff"
+  />
+
+  <!-- 5-point review star -->
+  <path
+    d="M47 43 L50.53 52.14 L60.31 52.67 L52.71 58.86 L55.23 68.33 L47 63.00 L38.77 68.33 L41.29 58.86 L33.69 52.67 L43.47 52.14 Z"
+    fill="url(#rm-star)"
+  />
+
+  <!-- Ascending opinion / sentiment analysis bars -->
+  <rect x="67" y="57" width="7" height="14" rx="3.5" fill="#00677e" />
+  <rect x="77" y="49" width="7" height="22" rx="3.5" fill="#00677e" />
+  <rect x="87" y="41" width="7" height="30" rx="3.5" fill="#56c6e6" />
+</svg>

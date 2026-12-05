@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "Remesita Review Manager",
+  "short_name": "Remesita",
+  "version": "1.0.0",
+  "description": "Recolecta las reviews de Trustpilot Business y las envía a Remesita.",
+  "minimum_chrome_version": "111",
+  "action": {
+    "default_title": "Remesita Review Manager",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "options_ui": {
+    "page": "src/options/options.html",
+    "open_in_tab": true
+  },
+  "permissions": ["storage", "scripting", "webRequest", "downloads"],
+  "host_permissions": [
+    "https://businessapp.b2b.trustpilot.com/*",
+    "https://api.trustpilot.com/*",
+    "https://api.remesita.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://businessapp.b2b.trustpilot.com/*"],
+      "js": ["src/injected/page-bridge.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://businessapp.b2b.trustpilot.com/*"],
+      "js": ["src/content/content-script.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["src/lib/*"],
+      "matches": ["https://businessapp.b2b.trustpilot.com/*"]
+    }
+  ]
+}

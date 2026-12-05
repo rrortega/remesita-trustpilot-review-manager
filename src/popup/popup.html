@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="es-MX">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Remesita Review Manager</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header>
+        <img class="brand-logo" src="../../icons/logo.svg" alt="Remesita Review Manager" width="40" height="40" />
+        <div>
+          <p class="eyebrow">Trustpilot Business</p>
+          <h1>Remesita</h1>
+        </div>
+      </header>
+
+      <section id="auth-gate" class="auth-gate" hidden>
+        <p class="auth-gate__title">Sesión requerida</p>
+        <p class="detail">Inicia sesión en Remesita desde Configuración para recolectar y enviar reviews.</p>
+        <button id="go-options" class="primary" type="button">Ir a Configuración</button>
+      </section>
+
+      <div id="workspace" class="workspace" hidden>
+        <section id="account" hidden>
+          <p id="who" class="who"></p>
+          <button id="logout" class="ghost" type="button">Cerrar sesión</button>
+        </section>
+
+        <p id="status" class="status" role="status">Listo para recolectar.</p>
+        <div id="bar" class="bar" hidden><span id="bar-fill"></span></div>
+
+        <div class="actions">
+          <button id="collect" class="primary" type="button" disabled>Recolectar y enviar reviews</button>
+          <button id="collect-only" class="secondary" type="button">Solo recolectar (sin enviar)</button>
+          <button id="stop" class="secondary" type="button" hidden>Detener</button>
+          <button id="retry" class="secondary" type="button" hidden>Reintentar envío</button>
+        </div>
+
+        <dl class="stats">
+          <div>
+            <dt>Enviadas</dt>
+            <dd id="sent">0</dd>
+          </div>
+          <div>
+            <dt>Duplicadas</dt>
+            <dd id="duplicates">0</dd>
+          </div>
+          <div>
+            <dt>Fallidas</dt>
+            <dd id="failed">0</dd>
+          </div>
+          <div>
+            <dt>Pendientes</dt>
+            <dd id="pending">0</dd>
+          </div>
+        </dl>
+
+        <p id="detail" class="detail"></p>
+        <button id="download" class="secondary" type="button" disabled>Descargar JSON</button>
+      </div>
+
+      <footer>
+        <button id="options" class="ghost" type="button">Configuración</button>
+        <span id="session" class="session">Sin token de Trustpilot</span>
+      </footer>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

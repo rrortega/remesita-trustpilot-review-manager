@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="es-MX">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Configuración · Remesita Review Manager</title>
+    <link rel="icon" type="image/svg+xml" href="../../icons/logo.svg" />
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="wrap">
+      <header>
+        <img class="brand-logo" src="../../icons/logo.svg" alt="Remesita Review Manager" width="44" height="44" />
+        <div>
+          <p class="eyebrow">Remesita Review Manager</p>
+          <h1>Configuración</h1>
+          <p class="lede">
+            Inicia sesión en Remesita. Luego, en el panel de Trustpilot Business,
+            recolecta las reviews y envíalas de una en una.
+          </p>
+        </div>
+      </header>
+
+      <form id="login" class="panel" autocomplete="off">
+        <h2>Sesión de Remesita</h2>
+        <label>
+          Usuario o correo
+          <input id="identifier" name="identifier" type="text" autocomplete="username" required />
+        </label>
+        <label>
+          Contraseña
+          <input id="password" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <div class="field">
+          <span id="totp-label" class="field-label">Código OTP (6 dígitos)</span>
+          <div id="totp-group" class="otp-inputs" role="group" aria-labelledby="totp-label">
+            <input class="otp-digit" data-otp-index="0" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" aria-label="Dígito 1 de 6" />
+            <input class="otp-digit" data-otp-index="1" type="text" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="off" aria-label="Dígito 2 de 6" />
+            <input class="otp-digit" data-otp-index="2" type="text" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="off" aria-label="Dígito 3 de 6" />
+            <input class="otp-digit" data-otp-index="3" type="text" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="off" aria-label="Dígito 4 de 6" />
+            <input class="otp-digit" data-otp-index="4" type="text" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="off" aria-label="Dígito 5 de 6" />
+            <input class="otp-digit" data-otp-index="5" type="text" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="off" aria-label="Dígito 6 de 6" />
+          </div>
+        </div>
+        <div class="row">
+          <button id="enter" class="primary" type="submit">Entrar</button>
+          <p id="login-error" class="flash detail" role="alert"></p>
+        </div>
+        <p id="login-log-link" class="help" hidden><a href="#auth-logs">Ver logs de autenticación</a></p>
+      </form>
+
+      <section id="account" class="panel" hidden>
+        <h2>Sesión de Remesita</h2>
+        <p id="who" class="help">Sesión activa.</p>
+        <button id="logout" class="danger" type="button">Cerrar sesión</button>
+      </section>
+
+      <form id="settings" class="panel">
+        <h2>Recolección</h2>
+        <label>
+          Reviews por petición
+          <input id="page-limit" name="pageLimit" type="number" min="1" max="100" step="1" value="20" />
+        </label>
+        <p class="help">El panel pide 20 por carga. Si pides más y el API responde error, la extensión reintenta con 20.</p>
+
+        <div class="grid two">
+          <label>
+            Desde
+            <input id="date-from" name="dateFrom" type="date" />
+          </label>
+          <label>
+            Hasta
+            <input id="date-to" name="dateTo" type="date" />
+          </label>
+        </div>
+        <p class="help">Opcional. Las fechas se interpretan en horario de la Ciudad de México.</p>
+
+        <label class="check">
+          <input id="only-new" name="onlyNewSinceLastSync" type="checkbox" />
+          <span>Solo reviews nuevas desde la última sincronización</span>
+        </label>
+        <p class="help">Además de no repetir ids ya enviados, deja de pedir páginas más viejas que la última sincronización completa.</p>
+
+        <label class="check">
+          <input id="enqueue" name="enqueueAnalysis" type="checkbox" checked />
+          <span>Encolar análisis</span>
+        </label>
+        <p class="help">Si está activa, cada review se envía con enqueueAnalysis en true.</p>
+
+        <label class="check">
+          <input id="debug" name="debug" type="checkbox" />
+          <span>Modo de depuración</span>
+        </label>
+        <p class="help">Registra las peticiones vistas hacia api.trustpilot.com, sin el token. Actívalo y recarga el panel de reviews.</p>
+
+        <div class="row">
+          <button class="primary" type="submit">Guardar</button>
+          <p id="flash" class="flash detail" role="status"></p>
+        </div>
+      </form>
+
+      <section class="panel">
+        <h2>Sesión de Trustpilot</h2>
+        <dl class="session-grid">
+          <div>
+            <dt>Business unit</dt>
+            <dd id="bu">Todavía no</dd>
+          </div>
+          <div>
+            <dt>Token</dt>
+            <dd id="token">Todavía no</dd>
+          </div>
+          <div>
+            <dt>Visto</dt>
+            <dd id="seen">Todavía no</dd>
+          </div>
+        </dl>
+        <p id="last-sync" class="help">Sin sincronizaciones todavía.</p>
+        <div class="row">
+          <button id="refresh" class="secondary" type="button">Actualizar estado</button>
+          <button id="reset-sync" class="danger" type="button">Borrar historial de envío</button>
+        </div>
+      </section>
+
+      <section id="auth-logs" class="panel">
+        <h2>Logs de autenticación</h2>
+        <p class="help">Cada intento de login. La contraseña, el OTP y los tokens van enmascarados. Se guardan los últimos 20.</p>
+        <pre id="auth-log">Todavía no hay intentos de autenticación.</pre>
+        <div class="row">
+          <button id="copy-auth-log" class="secondary" type="button">Copiar</button>
+          <button id="clear-auth-log" class="secondary" type="button">Limpiar</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Registro de depuración</h2>
+        <pre id="log">Todavía no hay peticiones registradas. Activa el modo, recarga el panel de reviews y deja que cargue la lista.</pre>
+        <div class="row">
+          <button id="copy-log" class="secondary" type="button">Copiar</button>
+          <button id="clear-log" class="secondary" type="button">Borrar registro</button>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>
