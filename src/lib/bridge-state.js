@@ -34,6 +34,26 @@ export async function handleStateMessage(message, { sessionGet, sessionSet, now 
     return { ok: true };
   }
 
+  if (op === "read-progress") {
+    const data = await sessionGet([STORAGE_KEYS.progress, STORAGE_KEYS.collecting]);
+    return {
+      ok: true,
+      progress: data[STORAGE_KEYS.progress] || null,
+      collecting: data[STORAGE_KEYS.collecting] || null
+    };
+  }
+
+  if (op === "set-new-reviews") {
+    const detection = message.detection ?? null;
+    await sessionSet({ [STORAGE_KEYS.newReviews]: detection });
+    return { ok: true, newReviews: detection };
+  }
+
+  if (op === "read-new-reviews") {
+    const data = await sessionGet(STORAGE_KEYS.newReviews);
+    return { ok: true, newReviews: data[STORAGE_KEYS.newReviews] || null };
+  }
+
   if (op === "read-cancel") {
     const data = await sessionGet(STORAGE_KEYS.cancelRequested);
     return { ok: true, cancelled: Boolean(data[STORAGE_KEYS.cancelRequested]) };

@@ -19,10 +19,12 @@ export const STORAGE_KEYS = {
   authLog: "authLog",
   lastSync: "lastSync",
   syncedIds: "syncedIds",
+  scannedReviews: "scannedReviews",
   session: "trustpilotSession",
   progress: "progress",
   lastExport: "lastExport",
   pendingDelivery: "pendingDelivery",
+  newReviews: "newReviews",
   debugLog: "debugLog",
   cancelRequested: "cancelRequested",
   collecting: "collecting"

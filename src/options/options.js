@@ -16,6 +16,7 @@ const businessUnit = document.querySelector("#bu");
 const token = document.querySelector("#token");
 const seen = document.querySelector("#seen");
 const lastSync = document.querySelector("#last-sync");
+const lastReview = document.querySelector("#last-review");
 const logEl = document.querySelector("#log");
 const loginForm = document.querySelector("#login");
 const loginError = document.querySelector("#login-error");
@@ -99,6 +100,20 @@ async function refreshStatus() {
     lastSync.textContent = `Última sincronización: ${when.format(new Date(sync.at))}${count}`;
   } else {
     lastSync.textContent = "Sin sincronizaciones todavía.";
+  }
+  if (sync?.newestReviewId || sync?.newestCreatedAt) {
+    const details = [
+      sync.newestStars != null ? `★ ${sync.newestStars}` : null,
+      sync.newestAuthor || null,
+      sync.newestCreatedAt && !Number.isNaN(Date.parse(sync.newestCreatedAt))
+        ? when.format(new Date(sync.newestCreatedAt))
+        : null,
+      sync.newestTitle ? `"${sync.newestTitle}"` : null,
+      sync.newestReviewId ? `ID ${sync.newestReviewId}` : null
+    ].filter(Boolean);
+    lastReview.textContent = `Última review recolectada: ${details.join(" · ")}`;
+  } else {
+    lastReview.textContent = "Todavía no hay una última review registrada.";
   }
   logEl.textContent = formatLog(sessionData[STORAGE_KEYS.debugLog]);
   authLogEl.textContent = formatAuthLog(localData[STORAGE_KEYS.authLog]);

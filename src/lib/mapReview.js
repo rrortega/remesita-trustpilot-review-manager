@@ -1,4 +1,5 @@
 import { CONFIG } from "./config.js";
+import { extractAuthorName } from "./normalize.js";
 
 function text(value) {
   if (value == null) return null;
@@ -48,21 +49,36 @@ function picture(consumer) {
 
 /**
  * Map a normalized Trustpilot review (or the raw search object) to one
- * Remesita ingest body. Empty fields are omitted. `enqueueAnalysis` is always set.
- *
- * Fixture fields used: id, stars, title, text, createdAt, referralEmail,
- * consumer.displayName, consumer.id, consumer.country (2 letters; countryCode
- * wins when the payload has it). Profile images are not in the search fixture;
- * known aliases are read when present.
+ * Remesita ingest body. Empty fields are omitted. `enqueueAnalysis` and `hasReply` are always set.
  */
 export function mapReviewToIngest(review, { enqueueAnalysis = true } = {}) {
   const { raw, consumer } = consumerOf(review);
   const id = text(review?.id ?? raw.id);
   const consumerId = text(consumer.id);
+  const authorName = extractAuthorName(review) || extractAuthorName(raw);
+  const replyObj = review?.reply && typeof review.reply === "object"
+    ? review.reply
+    : (raw.companyReply && typeof raw.companyReply === "object"
+      ? raw.companyReply
+      : (raw.businessReply && typeof raw.businessReply === "object" ? raw.businessReply : null));
+  const replyText = text(review?.replyText ?? replyObj?.text ?? replyObj?.message ?? raw.replyText);
+  const replyDate = text(review?.replyDate ?? replyObj?.date ?? replyObj?.createdAt ?? raw.replyDate);
+  const hasReply = Boolean(
+    review?.hasReply === true
+    || raw.hasReply === true
+    || raw.isReplied === true
+    || raw.replied === true
+    || replyText
+    || replyDate
+    || Number(raw.replyCount) > 0
+    || (Array.isArray(raw.replies) && raw.replies.length > 0)
+  );
+
   const fields = {
     platform: "trustpilot",
     externalId: id,
-    author: text(consumer.displayName || review?.authorName),
+    author: authorName,
+    authorName,
     authorEmail: text(raw.referralEmail || review?.referralEmail || consumer.email || consumer.emailAddress),
     authorPicture: picture(consumer),
     authorProfileUrl: consumerId ? CONFIG.userUrlTemplate.replace("{id}", encodeURIComponent(consumerId)) : null,
@@ -72,12 +88,15 @@ export function mapReviewToIngest(review, { enqueueAnalysis = true } = {}) {
     countryISO: countryISO(review, raw, consumer),
     createdAt: text(review?.createdAt ?? raw.createdAt),
     externalLink: id ? CONFIG.reviewUrlTemplate.replace("{id}", encodeURIComponent(id)) : null,
+    hasReply,
+    replyText,
+    replyDate,
     enqueueAnalysis: Boolean(enqueueAnalysis)
   };
   const body = {};
   for (const [key, value] of Object.entries(fields)) {
-    if (key === "enqueueAnalysis") {
-      body[key] = value;
+    if (key === "enqueueAnalysis" || key === "hasReply") {
+      body[key] = Boolean(value);
       continue;
     }
     if (value == null || value === "") continue;

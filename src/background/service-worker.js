@@ -4,6 +4,7 @@ import { handleStateMessage } from "../lib/bridge-state.js";
 import { CONFIG } from "../lib/config.js";
 import { mergeSyncedIds } from "../lib/batch.js";
 import { ingestMany, remesitaUrls } from "../lib/ingest.js";
+import { newestReviewSummary } from "../lib/new-reviews.js";
 import { emptyProgress, extractSessionFromHeaders, appendDebug } from "../lib/observe.js";
 import { mergeSession } from "../lib/session.js";
 import { DEFAULT_SETTINGS, authIsUsable, mergeSettings, STORAGE_KEYS } from "../lib/settings.js";
@@ -58,7 +59,7 @@ chrome.runtime.onInstalled.addListener(async () => {
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const type = message?.type;
   if (type === "collect") {
-    startCollect(message).then(sendResponse, (error) => {
+    startCollect(message, _sender).then(sendResponse, (error) => {
       sendResponse({ ok: false, code: "NO_TAB", message: error?.message });
     });
     return true;
@@ -93,11 +94,26 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     });
     return true;
   }
+  if (type === "generate-reply") {
+    generateReply(message).then(sendResponse, (error) => {
+      sendResponse({
+        ok: false,
+        code: error?.code || "AI_REPLY",
+        message: error?.message || "No se pudo generar la respuesta con IA."
+      });
+    });
+    return true;
+  }
   if (type === "state") {
     handleStateMessage(message, {
       sessionGet: (keys) => chrome.storage.session.get(keys),
       sessionSet: (values) => chrome.storage.session.set(values)
-    }).then(sendResponse, (error) => {
+    }).then((response) => {
+      if (message?.op === "set-new-reviews") {
+        void updateActionBadge(message.detection);
+      }
+      sendResponse(response);
+    }, (error) => {
       sendResponse({ ok: false, code: "MODULE", text: error?.message || "Error" });
     });
     return true;
@@ -259,6 +275,94 @@ async function login(message) {
   return { ok: true, identifier, expiresAt: extracted.expiresAt };
 }
 
+async function updateActionBadge(detection) {
+  try {
+    if (!chrome.action?.setBadgeText) return;
+    if (detection?.status === "new" && Number(detection.newCount) > 0) {
+      const text = detection.hasMore ? `${detection.newCount}+` : String(detection.newCount);
+      await chrome.action.setBadgeBackgroundColor({ color: "#00677e" });
+      if (typeof chrome.action.setBadgeTextColor === "function") {
+        await chrome.action.setBadgeTextColor({ color: "#ffffff" });
+      }
+      await chrome.action.setBadgeText({ text });
+      return;
+    }
+    await chrome.action.setBadgeText({ text: "" });
+  } catch {
+    /* ignore badge errors */
+  }
+}
+
+async function generateReply(message) {
+  const auth = await readAuth();
+  if (!auth?.token) {
+    return { ok: false, code: "LOGIN_REQUIRED", message: errorMessage("LOGIN_REQUIRED") };
+  }
+  const text = String(message?.text || "").trim();
+  const authorName = String(message?.authorName || "").trim();
+  if (!text) {
+    return { ok: false, code: "VALIDATION", message: "La reseña no tiene texto para responder." };
+  }
+
+  let response;
+  let rawText = "";
+  try {
+    response = await fetch(remesitaUrls().respond, {
+      method: "POST",
+      credentials: "omit",
+      headers: {
+        authorization: `Bearer ${auth.token}`,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({ authorName, text })
+    });
+    rawText = await response.text();
+  } catch (error) {
+    return {
+      ok: false,
+      code: "NETWORK",
+      message: error?.message || "No se pudo conectar con Remesita."
+    };
+  }
+
+  let body = null;
+  try {
+    body = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    body = null;
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    if (response.status === 401) await chrome.storage.local.remove(STORAGE_KEYS.auth);
+    return {
+      ok: false,
+      code: "AUTH",
+      status: response.status,
+      message: body?.error?.message || errorMessage("REMESITA_AUTH")
+    };
+  }
+
+  if (!response.ok) {
+    return {
+      ok: false,
+      code: "HTTP",
+      status: response.status,
+      message: body?.error?.message || `Remesita respondió con error (HTTP ${response.status}).`
+    };
+  }
+
+  const replyText = String(body?.text ?? body?.data?.text ?? "").trim();
+  if (!replyText) {
+    return {
+      ok: false,
+      code: "SHAPE",
+      message: "Remesita no devolvió texto de respuesta."
+    };
+  }
+
+  return { ok: true, text: replyText };
+}
+
 async function logout() {
   const stored = await chrome.storage.local.get(STORAGE_KEYS.auth);
   const auth = stored[STORAGE_KEYS.auth];
@@ -276,15 +380,23 @@ async function logout() {
     }
   }
   await chrome.storage.local.remove(STORAGE_KEYS.auth);
+  await chrome.storage.session.set({ [STORAGE_KEYS.newReviews]: null });
+  await updateActionBadge(null);
   return { ok: true };
 }
 
-async function startCollect(message) {
+async function startCollect(message, sender = null) {
   const send = message?.send !== false;
+  const onlyNew = Boolean(message?.onlyNew);
   if (send && !(await readAuth())) return { ok: false, code: "LOGIN_REQUIRED" };
   if (await isBusy()) return { ok: false, code: "BUSY" };
-  const tabs = await chrome.tabs.query({ url: `${CONFIG.trustpilot.appOrigin}/*` });
-  const tab = pickTab(tabs);
+  let tab = null;
+  if (sender?.tab?.id && sender.tab.url?.startsWith(CONFIG.trustpilot.appOrigin)) {
+    tab = sender.tab;
+  } else {
+    const tabs = await chrome.tabs.query({ url: `${CONFIG.trustpilot.appOrigin}/*` });
+    tab = pickTab(tabs);
+  }
   if (!tab?.id) return { ok: false, code: "NO_TAB" };
 
   const startedAt = new Date().toISOString();
@@ -308,7 +420,7 @@ async function startCollect(message) {
       target: { tabId: tab.id },
       files: ["src/content/content-script.js"]
     });
-    await chrome.tabs.sendMessage(tab.id, { type: "start-collect", send });
+    await chrome.tabs.sendMessage(tab.id, { type: "start-collect", send, onlyNew });
     return { ok: true, started: true };
   } catch (error) {
     await chrome.storage.session.set({
@@ -340,16 +452,6 @@ async function stopCollect() {
     }
   });
   return { ok: true };
-}
-
-function newestReview(reviews) {
-  let best = null;
-  for (const review of reviews || []) {
-    const time = Date.parse(review?.createdAt ?? "");
-    if (Number.isNaN(time)) continue;
-    if (!best || time >= best.time) best = { time, review };
-  }
-  return best?.review ?? null;
 }
 
 function progressCounts(counts) {
@@ -493,16 +595,20 @@ async function deliverPending() {
     return { ok: false, handled: true, code: cancelled ? "CANCELLED" : "DELIVERY" };
   }
 
-  const newest = newestReview(reviews);
+  const newest = newestReviewSummary(reviews);
   await commitSync({
     businessUnitId: pending.businessUnit,
     newestCreatedAt: newest?.createdAt ?? null,
     newestReviewId: newest?.id ?? null,
+    newestAuthor: newest?.author ?? null,
+    newestStars: newest?.stars ?? null,
+    newestTitle: newest?.title ?? null,
     sentCount: result.sent + result.duplicates
   });
   await chrome.storage.session.set({
     [STORAGE_KEYS.collecting]: null,
     [STORAGE_KEYS.pendingDelivery]: null,
+    [STORAGE_KEYS.newReviews]: null,
     [STORAGE_KEYS.progress]: {
       ...base,
       phase: "done",
@@ -512,6 +618,7 @@ async function deliverPending() {
       detail: ""
     }
   });
+  await updateActionBadge(null);
   return { ok: true, handled: true };
 }
 
@@ -522,7 +629,8 @@ function laterCursor(previous, incoming) {
   const incomingOk = !Number.isNaN(incomingTime);
   if (incomingOk && (!previousOk || incomingTime >= previousTime)) return incoming;
   if (previousOk) return previous;
-  return incoming || previous || {};
+  if (incoming?.newestReviewId && !previous?.newestReviewId) return incoming;
+  return previous?.newestReviewId ? previous : (incoming || previous || {});
 }
 
 async function commitSync(message) {
@@ -530,7 +638,10 @@ async function commitSync(message) {
   const previous = stored[STORAGE_KEYS.lastSync] || {};
   const incoming = {
     newestCreatedAt: message.newestCreatedAt || null,
-    newestReviewId: message.newestReviewId || null
+    newestReviewId: message.newestReviewId || null,
+    newestAuthor: message.newestAuthor || null,
+    newestStars: message.newestStars ?? null,
+    newestTitle: message.newestTitle || null
   };
   const cursor = laterCursor(previous, incoming);
   await chrome.storage.local.set({
@@ -539,6 +650,9 @@ async function commitSync(message) {
       businessUnitId: message.businessUnitId || previous.businessUnitId || null,
       newestCreatedAt: cursor.newestCreatedAt || null,
       newestReviewId: cursor.newestReviewId || null,
+      newestAuthor: cursor.newestAuthor || null,
+      newestStars: cursor.newestStars ?? null,
+      newestTitle: cursor.newestTitle || null,
       status: "ok",
       sentCount: Number(message.sentCount) > 0 ? Number(message.sentCount) : Number(previous.sentCount ?? 0)
     }

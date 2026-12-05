@@ -24,6 +24,10 @@ const workspace = document.querySelector("#workspace");
 const account = document.querySelector("#account");
 const who = document.querySelector("#who");
 const logoutBtn = document.querySelector("#logout");
+const newReviewsBanner = document.querySelector("#new-reviews-banner");
+const lastReviewEl = document.querySelector("#last-review");
+
+const reviewDate = new Intl.DateTimeFormat("es-MX", { dateStyle: "medium" });
 
 let lastExport = null;
 let loggedIn = false;
@@ -45,7 +49,20 @@ function canRetryDelivery(progress, pending, exportPayload) {
   });
 }
 
-function render(progress, session, exportPayload, pending, auth) {
+function formatLastReview(sync) {
+  if (!sync?.newestReviewId && !sync?.newestCreatedAt) return "";
+  const parts = [];
+  if (sync.newestStars != null) parts.push(`★ ${sync.newestStars}`);
+  if (sync.newestAuthor) parts.push(sync.newestAuthor);
+  if (sync.newestCreatedAt) {
+    const time = Date.parse(sync.newestCreatedAt);
+    if (!Number.isNaN(time)) parts.push(reviewDate.format(new Date(time)));
+  }
+  if (!parts.length && sync.newestReviewId) parts.push(`ID ${sync.newestReviewId}`);
+  return parts.length ? `Última recolectada: ${parts.join(" · ")}` : "";
+}
+
+function render(progress, session, exportPayload, pending, auth, newReviews, lastSync) {
   loggedIn = authIsUsable(auth);
   const phase = progress?.phase || "idle";
   const running = phase === "collecting" || phase === "sending";
@@ -54,6 +71,23 @@ function render(progress, session, exportPayload, pending, auth) {
   optionsBtn.hidden = !loggedIn;
   account.hidden = !loggedIn;
   who.textContent = loggedIn ? `Sesión de ${auth.identifier || "Remesita"}` : "";
+
+  if (loggedIn && newReviews?.status === "new" && Number(newReviews.newCount) > 0) {
+    const countLabel = newReviews.hasMore
+      ? `${newReviews.newCount}+`
+      : String(newReviews.newCount);
+    const noun = newReviews.newCount === 1 && !newReviews.hasMore ? "review nueva" : "reviews nuevas";
+    newReviewsBanner.textContent = `¡Hay ${countLabel} ${noun} en Trustpilot!`;
+    newReviewsBanner.hidden = false;
+  } else {
+    newReviewsBanner.hidden = true;
+    newReviewsBanner.textContent = "";
+  }
+
+  const lastReviewText = formatLastReview(lastSync);
+  lastReviewEl.textContent = lastReviewText;
+  lastReviewEl.hidden = !lastReviewText;
+
   statusEl.textContent = progress?.message || (loggedIn ? strings.popup.idle : strings.popup.signedOut);
   statusEl.dataset.tone = toneFor(phase);
   detailEl.textContent = progress?.detail || "";
@@ -95,15 +129,21 @@ async function refresh() {
     STORAGE_KEYS.progress,
     STORAGE_KEYS.session,
     STORAGE_KEYS.lastExport,
-    STORAGE_KEYS.pendingDelivery
+    STORAGE_KEYS.pendingDelivery,
+    STORAGE_KEYS.newReviews
   ]);
-  const localData = await chrome.storage.local.get(STORAGE_KEYS.auth);
+  const localData = await chrome.storage.local.get([
+    STORAGE_KEYS.auth,
+    STORAGE_KEYS.lastSync
+  ]);
   render(
     sessionData[STORAGE_KEYS.progress],
     sessionData[STORAGE_KEYS.session],
     sessionData[STORAGE_KEYS.lastExport],
     sessionData[STORAGE_KEYS.pendingDelivery],
-    localData[STORAGE_KEYS.auth]
+    localData[STORAGE_KEYS.auth],
+    sessionData[STORAGE_KEYS.newReviews],
+    localData[STORAGE_KEYS.lastSync]
   );
 }
 
@@ -194,7 +234,12 @@ optionsBtn.addEventListener("click", () => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "session" || (area === "local" && changes[STORAGE_KEYS.auth])) void refresh();
+  if (
+    area === "session"
+    || (area === "local" && (changes[STORAGE_KEYS.auth] || changes[STORAGE_KEYS.lastSync]))
+  ) {
+    void refresh();
+  }
 });
 
 void refresh();

@@ -8,7 +8,8 @@ export function remesitaUrls(origin = CONFIG.remesita.apiOrigin) {
     origin: base,
     login: `${base}${CONFIG.remesita.loginPath}`,
     logout: `${base}${CONFIG.remesita.logoutPath}`,
-    ingest: `${base}${CONFIG.remesita.ingestPath}`
+    ingest: `${base}${CONFIG.remesita.ingestPath}`,
+    respond: `${base}${CONFIG.remesita.respondPath}`
   };
 }
 

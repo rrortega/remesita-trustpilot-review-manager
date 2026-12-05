@@ -86,6 +86,7 @@ export async function collectViaApi(options) {
   const retry = { ...CONFIG.retryGet, ...(options.retry || {}) };
   const clientFromMs = options.clientFromMs ?? null;
   const clientToMs = options.clientToMs ?? null;
+  const stopAtReviewId = options.stopAtReviewId ? String(options.stopAtReviewId) : null;
 
   const headers = {
     accept: "application/json",
@@ -154,6 +155,22 @@ export async function collectViaApi(options) {
     }
 
     if (order === "unknown") order = classifyOrder(results);
+    if (stopAtReviewId && order !== "asc") {
+      const hitIndex = results.findIndex((item) => item?.id != null && String(item.id) === stopAtReviewId);
+      if (hitIndex !== -1) {
+        const slice = results.slice(0, hitIndex);
+        for (const item of slice) {
+          if (item?.id != null) seen.add(String(item.id));
+          reviews.push(item);
+        }
+        pages += 1;
+        if (total == null && page.count != null) total = page.count;
+        offset += slice.length;
+        stoppedEarly = true;
+        await onProgress(snapshot("stop-review-id"));
+        break;
+      }
+    }
     if (pagePastRange(results, { fromMs: clientFromMs, toMs: clientToMs }, order)) {
       stoppedEarly = true;
       break;
