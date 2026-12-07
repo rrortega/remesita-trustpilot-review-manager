@@ -3,7 +3,7 @@
 export const strings = {
   popup: {
     idle: "Listo para recolectar.",
-    signedOut: "Inicia sesión en Configuración para usar la extensión.",
+    signedOut: "Modo local (sin sesión en Remesita). Puedes recolectar y exportar.",
     connecting: "Conectando con la pestaña de reviews…",
     noToken: "Sin token — recarga el panel",
     tokenReady: "Token listo",
@@ -47,7 +47,7 @@ const ERRORS = {
   HTTP: "El API de Trustpilot respondió con error.",
   CANCELLED: "Recolección detenida.",
   MODULE: "No se pudo cargar el código de la extensión. Recárgala en chrome://extensions.",
-  LOGIN_REQUIRED: "Inicia sesión en Remesita desde Configuración para recolectar y enviar.",
+  LOGIN_REQUIRED: "Inicia sesión en Remesita desde Configuración para usar esta acción (IA o envío por API).",
   REMESITA_AUTH: "Sesión de Remesita expirada, vuelve a iniciar sesión."
 };
 

@@ -461,13 +461,15 @@
       });
 
       if (!prepared.length) {
-        await chrome.runtime.sendMessage({
-          type: "commit-sync",
-          businessUnitId,
-          newestCreatedAt: null,
-          newestReviewId: null,
-          sentCount: 0
-        });
+        if (send) {
+          await chrome.runtime.sendMessage({
+            type: "commit-sync",
+            businessUnitId,
+            newestCreatedAt: null,
+            newestReviewId: null,
+            sentCount: 0
+          });
+        }
         await callState("set-new-reviews", {
           detection: {
             status: "up_to_date",
@@ -481,10 +483,10 @@
           phase: "done",
           source,
           reviewsCollected: 0,
-          message: "No hay reviews nuevas para enviar.",
+          message: send ? "No hay reviews nuevas para enviar." : "Escaneo completado.",
           detail: lib.sourceDetail(source, flags)
         });
-        if (send && mergedScanned.length) {
+        if (mergedScanned.length) {
           unmountBanner();
           await openAnalyzerWithCached(lib, mergedScanned);
         }
@@ -492,15 +494,28 @@
       }
 
       if (!send) {
+        await callState("set-new-reviews", {
+          detection: {
+            status: "up_to_date",
+            newCount: 0,
+            hasMore: false,
+            latest: mergedScanned[0] ? lib.summarizeReview(mergedScanned[0]) : null,
+            checkedAt: new Date().toISOString()
+          }
+        });
         await finish({
           phase: "done",
           source,
           pages: flags.pages || 0,
           reviewsCollected: prepared.length,
           pending: prepared.length,
-          message: `Listo. ${prepared.length} reviews listas para descargar.`,
-          detail: "No se envió nada a Remesita. Puedes usar Descargar JSON."
+          message: `Listo. ${prepared.length} reviews escaneadas y listas para exportar.`,
+          detail: "No se envió nada a Remesita. Puedes analizar o exportar JSON."
         });
+        if (mergedScanned.length) {
+          unmountBanner();
+          await openAnalyzerWithCached(lib, mergedScanned);
+        }
         return;
       }
 
@@ -611,7 +626,6 @@
     const deadline = Date.now() + maxWaitMs;
     while (Date.now() < deadline) {
       if (!lib.isReviewsPageUrl(window.location.href)) return null;
-      if (!(await isRemesitaAuthenticated(lib))) return null;
       window.postMessage({ source: EXT, type: "hello" }, window.location.origin);
       await sleep(600);
       session = await readSession();
@@ -926,6 +940,8 @@
         <button class="secondary btn-dismiss" type="button"></button>
         <button class="secondary btn-stop" type="button" hidden>Detener</button>
         <button class="secondary btn-retry" type="button" hidden>Reintentar</button>
+        <button class="primary btn-login" type="button" hidden>Iniciar sesión en Remesita</button>
+        <button class="secondary btn-scan-only" type="button" hidden>Escanear y abrir panel</button>
         <button class="primary btn-start" type="button">Recolectar y enviar</button>
       </div>
     `;
@@ -953,6 +969,8 @@
       dismissBtn: card.querySelector(".btn-dismiss"),
       stopBtn: card.querySelector(".btn-stop"),
       retryBtn: card.querySelector(".btn-retry"),
+      loginBtn: card.querySelector(".btn-login"),
+      scanOnlyBtn: card.querySelector(".btn-scan-only"),
       startBtn: card.querySelector(".btn-start")
     };
 
@@ -967,10 +985,51 @@
     bannerRefs.closeBtn.addEventListener("click", dismiss);
     bannerRefs.dismissBtn.addEventListener("click", dismiss);
 
+    bannerRefs.loginBtn.addEventListener("click", async () => {
+      await chrome.runtime.sendMessage({ type: "open-options" });
+    });
+
+    bannerRefs.scanOnlyBtn.addEventListener("click", async () => {
+      bannerInitiated = true;
+      bannerRefs.scanOnlyBtn.disabled = true;
+      bannerRefs.startBtn.disabled = true;
+      renderBannerProgress({
+        phase: "collecting",
+        message: "Escaneando reviews para el panel…",
+        sent: 0,
+        duplicates: 0,
+        pending: 0
+      });
+      try {
+        const res = await chrome.runtime.sendMessage({ type: "collect", send: false, onlyNew: false });
+        if (!res?.ok) {
+          bannerRefs.scanOnlyBtn.disabled = false;
+          bannerRefs.startBtn.disabled = false;
+          renderBannerProgress({
+            phase: "error",
+            code: res?.code || "SEND",
+            message: res?.message || res?.text || (res?.code === "BUSY"
+              ? "Ya hay una recolección en curso."
+              : "No se pudo iniciar el escaneo."),
+            canRetry: false
+          });
+        }
+      } catch (error) {
+        bannerRefs.scanOnlyBtn.disabled = false;
+        bannerRefs.startBtn.disabled = false;
+        renderBannerProgress({
+          phase: "error",
+          message: error?.message || "No se pudo iniciar el escaneo.",
+          canRetry: false
+        });
+      }
+    });
+
     bannerRefs.startBtn.addEventListener("click", async () => {
       const onlyNew = activeDetection?.status === "new";
       bannerInitiated = true;
       bannerRefs.startBtn.disabled = true;
+      bannerRefs.scanOnlyBtn.disabled = true;
       renderBannerProgress({
         phase: "collecting",
         message: "Iniciando recolección de reviews…",
@@ -982,9 +1041,11 @@
         const res = await chrome.runtime.sendMessage({ type: "collect", send: true, onlyNew });
         if (!res?.ok) {
           bannerRefs.startBtn.disabled = false;
+          bannerRefs.scanOnlyBtn.disabled = false;
           renderBannerProgress({
             phase: "error",
-            message: res?.text || (res?.code === "BUSY"
+            code: res?.code || "SEND",
+            message: res?.message || res?.text || (res?.code === "BUSY"
               ? "Ya hay una recolección en curso."
               : "No se pudo iniciar la recolección."),
             canRetry: false
@@ -992,6 +1053,7 @@
         }
       } catch (error) {
         bannerRefs.startBtn.disabled = false;
+        bannerRefs.scanOnlyBtn.disabled = false;
         renderBannerProgress({
           phase: "error",
           message: error?.message || "No se pudo iniciar la recolección.",
@@ -1025,7 +1087,7 @@
     bannerState = "hidden";
   }
 
-  function renderBannerPrompt(detection) {
+  function renderBannerPrompt(detection, loggedIn = false) {
     const refs = ensureBanner();
     if (!refs || !detection) return;
 
@@ -1034,8 +1096,8 @@
     const latest = detection.latest;
 
     refs.heading.textContent = isNew
-      ? "Hay reviews nuevas sin enviar"
-      : "¿Quieres recolectar las reviews y enviarlas?";
+      ? (loggedIn ? "Hay reviews nuevas sin enviar" : "Hay reviews nuevas en Trustpilot")
+      : (loggedIn ? "¿Quieres recolectar las reviews y enviarlas?" : "¿Quieres abrir el Analizador Pro?");
 
     if (isNew) {
       const countText = detection.hasMore
@@ -1043,13 +1105,21 @@
         : `${detection.newCount} ${detection.newCount === 1 ? "nueva" : "nuevas"}`;
       refs.pill.textContent = countText;
       refs.pill.hidden = false;
-      refs.desc.textContent = "¿Quieres recolectarlas y enviarlas a Remesita ahora?";
+      refs.desc.textContent = loggedIn
+        ? "¿Quieres recolectarlas y enviarlas a Remesita ahora?"
+        : "¿Quieres escanearlas para revisarlas o exportarlas en el Analizador Pro?";
     } else {
       refs.pill.hidden = true;
       const total = Number(detection.totalCount);
-      refs.desc.textContent = Number.isFinite(total) && total > 0
-        ? `Detectamos ${total} reviews en Trustpilot Business listas para sincronizar con Remesita.`
-        : "Detectamos la sección de reviews de Trustpilot Business lista para sincronizar con Remesita.";
+      if (loggedIn) {
+        refs.desc.textContent = Number.isFinite(total) && total > 0
+          ? `Detectamos ${total} reviews en Trustpilot Business listas para sincronizar con Remesita.`
+          : "Detectamos la sección de reviews de Trustpilot Business lista para sincronizar con Remesita.";
+      } else {
+        refs.desc.textContent = Number.isFinite(total) && total > 0
+          ? `Detectamos ${total} reviews en Trustpilot Business listas para analizar o exportar.`
+          : "Detectamos la sección de reviews de Trustpilot Business lista para analizar o exportar.";
+      }
     }
 
     if (latest) {
@@ -1068,9 +1138,22 @@
     refs.stats.hidden = true;
     refs.stopBtn.hidden = true;
     refs.retryBtn.hidden = true;
+    refs.loginBtn.hidden = true;
+    refs.scanOnlyBtn.hidden = false;
+    refs.scanOnlyBtn.disabled = false;
     refs.startBtn.hidden = false;
     refs.startBtn.disabled = false;
-    refs.startBtn.textContent = "Recolectar y enviar";
+    if (loggedIn) {
+      refs.startBtn.className = "primary btn-start";
+      refs.startBtn.textContent = "Recolectar y enviar";
+      refs.scanOnlyBtn.className = "secondary btn-scan-only";
+      refs.scanOnlyBtn.textContent = "Solo abrir panel";
+    } else {
+      refs.scanOnlyBtn.className = "primary btn-scan-only";
+      refs.scanOnlyBtn.textContent = "Escanear y abrir panel";
+      refs.startBtn.className = "secondary btn-start";
+      refs.startBtn.textContent = "Enviar por API";
+    }
     refs.dismissBtn.hidden = false;
     refs.dismissBtn.textContent = "Ahora no";
   }
@@ -1113,6 +1196,8 @@
       refs.stats.hidden = false;
       refs.stats.textContent = `Enviadas: ${progress.sent ?? 0} · Duplicadas: ${progress.duplicates ?? 0} · Pendientes: ${progress.pending ?? 0}`;
       refs.startBtn.hidden = true;
+      refs.scanOnlyBtn.hidden = true;
+      refs.loginBtn.hidden = true;
       refs.retryBtn.hidden = true;
       refs.dismissBtn.hidden = true;
       refs.stopBtn.hidden = false;
@@ -1128,6 +1213,8 @@
       refs.stats.textContent = `Enviadas: ${progress.sent ?? 0} · Duplicadas: ${progress.duplicates ?? 0} · Fallidas: ${progress.failed ?? 0}`;
       refs.stopBtn.hidden = true;
       refs.startBtn.hidden = true;
+      refs.scanOnlyBtn.hidden = true;
+      refs.loginBtn.hidden = !(phase === "error" && (progress.code === "LOGIN_REQUIRED" || progress.code === "AUTH"));
       refs.retryBtn.hidden = !progress.canRetry;
       refs.dismissBtn.hidden = false;
       refs.dismissBtn.textContent = "Cerrar";
@@ -1158,12 +1245,6 @@
     }
 
     if (!lib.isReviewsPageUrl(window.location.href)) {
-      activeDetection = null;
-      unmountBanner();
-      return;
-    }
-
-    if (!(await isRemesitaAuthenticated(lib))) {
       activeDetection = null;
       unmountBanner();
       return;
@@ -1203,12 +1284,34 @@
       if (Number(result?.status) !== 200 || !Array.isArray(result?.body?.results)) return;
 
       const stored = await chrome.storage.local.get([
+        lib.STORAGE_KEYS.auth,
         lib.STORAGE_KEYS.lastSync,
-        lib.STORAGE_KEYS.syncedIds
+        lib.STORAGE_KEYS.syncedIds,
+        lib.STORAGE_KEYS.scannedReviews
       ]);
+      const loggedIn = lib.authIsUsable(stored[lib.STORAGE_KEYS.auth]);
+      let baselineLastSync = stored[lib.STORAGE_KEYS.lastSync] || null;
+      let baselineSyncedIds = stored[lib.STORAGE_KEYS.syncedIds] || [];
+      const scannedReviews = Array.isArray(stored[lib.STORAGE_KEYS.scannedReviews])
+        ? stored[lib.STORAGE_KEYS.scannedReviews]
+        : [];
+      if (
+        !loggedIn
+        && !baselineLastSync?.newestReviewId
+        && !baselineLastSync?.newestCreatedAt
+        && !baselineSyncedIds.length
+        && scannedReviews.length > 0
+      ) {
+        const localNewest = lib.newestReviewSummary(scannedReviews);
+        baselineLastSync = localNewest
+          ? { newestReviewId: localNewest.id, newestCreatedAt: localNewest.createdAt }
+          : null;
+        baselineSyncedIds = scannedReviews.map((r) => r.id);
+      }
+
       const detection = lib.detectNewReviews(result.body.results, {
-        lastSync: stored[lib.STORAGE_KEYS.lastSync] || null,
-        syncedIds: stored[lib.STORAGE_KEYS.syncedIds] || [],
+        lastSync: baselineLastSync,
+        syncedIds: baselineSyncedIds,
         totalCount: result.body.count ?? null,
         pageLimit: limit
       });
@@ -1219,7 +1322,7 @@
         const key = detectionKey(detection);
         if (bannerState === "result" && !force) return;
         if (force || key !== bannerDismissedKey) {
-          renderBannerPrompt(detection);
+          renderBannerPrompt(detection, loggedIn);
         }
       } else if (detection.status === "up_to_date") {
         if (bannerState === "prompt") {
@@ -1314,10 +1417,18 @@
             ok: true,
             repliedAt: publishRes.repliedAt,
             replyText: publishRes.replyText,
-            syncedToRemesita: Boolean(syncRes?.ok)
+            syncedToRemesita: Boolean(syncRes?.ok),
+            syncAuthRequired: syncRes?.code === "LOGIN_REQUIRED" || syncRes?.code === "AUTH"
           };
         } catch (error) {
           return { ok: false, message: error?.message || "No se pudo publicar la respuesta en Trustpilot." };
+        }
+      },
+      onOpenLogin: async () => {
+        try {
+          await chrome.runtime.sendMessage({ type: "open-options" });
+        } catch {
+          /* ignore */
         }
       },
       onStopCollect: async () => {
@@ -1327,20 +1438,44 @@
           /* ignore */
         }
       },
-      onRescan: async () => {
+      onScanOnly: async () => {
         try {
-          const res = await chrome.runtime.sendMessage({ type: "collect", send: true, onlyNew: false });
+          const res = await chrome.runtime.sendMessage({ type: "collect", send: false, onlyNew: false });
           if (!res?.ok) {
             analyzerController?.setProgress({
               phase: "error",
-              message: lib.errorMessage(res?.code || "SEND"),
-              detail: res?.message || "",
+              code: res?.code || "SEND",
+              message: res?.message || lib.errorMessage(res?.code || "SEND"),
+              detail: "",
               finishedAt: new Date().toISOString()
             });
           }
         } catch (error) {
           analyzerController?.setProgress({
             phase: "error",
+            code: "SEND",
+            message: lib.errorMessage("SEND"),
+            detail: error?.message || "No se pudo iniciar el escaneo.",
+            finishedAt: new Date().toISOString()
+          });
+        }
+      },
+      onRescan: async () => {
+        try {
+          const res = await chrome.runtime.sendMessage({ type: "collect", send: true, onlyNew: false });
+          if (!res?.ok) {
+            analyzerController?.setProgress({
+              phase: "error",
+              code: res?.code || "SEND",
+              message: res?.message || lib.errorMessage(res?.code || "SEND"),
+              detail: "",
+              finishedAt: new Date().toISOString()
+            });
+          }
+        } catch (error) {
+          analyzerController?.setProgress({
+            phase: "error",
+            code: "SEND",
             message: lib.errorMessage("SEND"),
             detail: error?.message || "No se pudo iniciar el escaneo.",
             finishedAt: new Date().toISOString()
@@ -1364,6 +1499,11 @@
 
   async function hydrateAnalyzerSyncState(lib, ctrl) {
     if (!ctrl) return;
+    try {
+      ctrl.setAuthenticated(await isRemesitaAuthenticated(lib));
+    } catch {
+      /* ignore */
+    }
     try {
       const localStored = await chrome.storage.local.get(lib.STORAGE_KEYS.syncedIds);
       const ids = Array.isArray(localStored?.[lib.STORAGE_KEYS.syncedIds])
@@ -1390,7 +1530,6 @@
 
   async function openAnalyzerWithCached(lib, overrideList = null) {
     if (!lib.isReviewsPageUrl(window.location.href)) return;
-    if (!(await isRemesitaAuthenticated(lib))) return;
     let list = overrideList;
     if (!Array.isArray(list)) {
       const stored = await chrome.storage.local.get(lib.STORAGE_KEYS.scannedReviews);
@@ -1404,10 +1543,8 @@
 
   async function showAnalyzerPillIfCached(lib) {
     if (!lib.isReviewsPageUrl(window.location.href)) return;
-    if (!(await isRemesitaAuthenticated(lib))) return;
     const stored = await chrome.storage.local.get(lib.STORAGE_KEYS.scannedReviews);
     const list = Array.isArray(stored[lib.STORAGE_KEYS.scannedReviews]) ? stored[lib.STORAGE_KEYS.scannedReviews] : [];
-    if (!list.length) return;
     const ctrl = ensureAnalyzerController(lib);
     await hydrateAnalyzerSyncState(lib, ctrl);
     if (!ctrl.isOpen()) {
@@ -1418,13 +1555,14 @@
   async function handleAuthOrRouteChange() {
     try {
       const lib = await loadLib();
-      if (!lib.isReviewsPageUrl(window.location.href) || !(await isRemesitaAuthenticated(lib))) {
+      if (!lib.isReviewsPageUrl(window.location.href)) {
         activeDetection = null;
         bannerInitiated = false;
         unmountBanner();
         destroyAnalyzer();
         return;
       }
+      analyzerController?.setAuthenticated(await isRemesitaAuthenticated(lib));
       void showAnalyzerPillIfCached(lib);
       scheduleCheck(300);
     } catch {

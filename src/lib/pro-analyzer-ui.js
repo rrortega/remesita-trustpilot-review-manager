@@ -28,8 +28,10 @@ export function createProAnalyzerController({
   getLogoUrl = () => "",
   onGenerateReply = async () => ({ ok: false, message: "No disponible" }),
   onPublishReply = async () => ({ ok: false, message: "No disponible" }),
+  onScanOnly = async () => {},
   onRescan = async () => {},
   onStopCollect = async () => {},
+  onOpenLogin = async () => {},
   onExportJson = () => {}
 } = {}) {
   let host = null;
@@ -39,6 +41,7 @@ export function createProAnalyzerController({
   let syncProgress = null;
   let syncBannerDismissedKey = null;
   let syncedIdSet = new Set();
+  let authenticated = false;
   let state = {
     replyFilter: "all",
     starFilter: "all",
@@ -773,7 +776,8 @@ export function createProAnalyzerController({
             </div>
           </div>
           <div class="topbar-actions">
-            <button class="btn btn-accent btn-rescan" type="button">Rescanear y enviar</button>
+            <button class="btn btn-accent btn-scan-only" type="button">Escanear reviews</button>
+            <button class="btn btn-outline-light btn-rescan" type="button">Enviar a Remesita</button>
             <button class="btn btn-outline-light btn-export" type="button">Exportar JSON</button>
             <button class="btn btn-outline-light btn-collapse" type="button">Ver Trustpilot original</button>
           </div>
@@ -787,6 +791,7 @@ export function createProAnalyzerController({
                   <span class="sync-message"></span>
                 </div>
                 <div class="sync-panel-actions">
+                  <button class="btn btn-primary btn-xs btn-login-sync" type="button" hidden>Iniciar sesión en Remesita</button>
                   <button class="btn btn-secondary btn-xs btn-stop-sync" type="button" hidden>Detener</button>
                   <button class="btn btn-secondary btn-xs btn-dismiss-sync" type="button" hidden>Cerrar</button>
                 </div>
@@ -846,12 +851,14 @@ export function createProAnalyzerController({
       launcher: wrapper.querySelector(".launcher"),
       launcherBadge: wrapper.querySelector(".launcher-badge"),
       workspace: wrapper.querySelector(".workspace"),
+      scanOnlyBtn: wrapper.querySelector(".btn-scan-only"),
       rescanBtn: wrapper.querySelector(".btn-rescan"),
       exportBtn: wrapper.querySelector(".btn-export"),
       collapseBtn: wrapper.querySelector(".btn-collapse"),
       syncPanel: wrapper.querySelector(".sync-panel"),
       syncPhasePill: wrapper.querySelector(".sync-phase-pill"),
       syncMessage: wrapper.querySelector(".sync-message"),
+      loginSyncBtn: wrapper.querySelector(".btn-login-sync"),
       stopSyncBtn: wrapper.querySelector(".btn-stop-sync"),
       dismissSyncBtn: wrapper.querySelector(".btn-dismiss-sync"),
       syncBar: wrapper.querySelector(".sync-bar"),
@@ -876,8 +883,14 @@ export function createProAnalyzerController({
       mode = "collapsed";
       render();
     });
+    refs.scanOnlyBtn.addEventListener("click", () => {
+      void onScanOnly();
+    });
     refs.rescanBtn.addEventListener("click", () => {
       void onRescan();
+    });
+    refs.loginSyncBtn.addEventListener("click", () => {
+      void onOpenLogin();
     });
     refs.stopSyncBtn.addEventListener("click", () => {
       void onStopCollect();
@@ -1050,7 +1063,8 @@ export function createProAnalyzerController({
       text: "",
       error: "",
       notice: "",
-      copied: false
+      copied: false,
+      authRequired: false
     };
   }
 
@@ -1061,6 +1075,7 @@ export function createProAnalyzerController({
     entry.error = "";
     entry.notice = "";
     entry.copied = false;
+    entry.authRequired = false;
     drafts.set(review.id, entry);
     renderList();
 
@@ -1074,11 +1089,14 @@ export function createProAnalyzerController({
       entry.loading = false;
       if (result?.ok && result.text) {
         entry.text = result.text;
+        entry.authRequired = false;
       } else {
+        entry.authRequired = result?.code === "LOGIN_REQUIRED" || result?.code === "AUTH";
         entry.error = result?.message || "No se pudo generar la respuesta con IA.";
       }
     } catch (error) {
       entry.loading = false;
+      entry.authRequired = false;
       entry.error = error?.message || "No se pudo conectar con Remesita.";
     }
     drafts.set(review.id, entry);
@@ -1094,6 +1112,7 @@ export function createProAnalyzerController({
     entry.publishing = true;
     entry.error = "";
     entry.notice = "";
+    entry.authRequired = false;
     drafts.set(review.id, entry);
     renderList();
 
@@ -1101,9 +1120,16 @@ export function createProAnalyzerController({
       const result = await onPublishReply({ review, message });
       entry.publishing = false;
       if (result?.ok) {
-        entry.notice = result.syncedToRemesita
-          ? "✓ Publicada en Trustpilot y sincronizada con Remesita."
-          : "✓ Publicada en Trustpilot (no se pudo sincronizar con Remesita todavía).";
+        if (result.syncedToRemesita) {
+          entry.notice = "✓ Publicada en Trustpilot y sincronizada con Remesita.";
+          entry.authRequired = false;
+        } else if (result.syncAuthRequired) {
+          entry.notice = "✓ Publicada en Trustpilot. Inicia sesión en Remesita si quieres sincronizarla por API.";
+          entry.authRequired = true;
+        } else {
+          entry.notice = "✓ Publicada en Trustpilot (no se pudo sincronizar con Remesita todavía).";
+          entry.authRequired = false;
+        }
         drafts.set(review.id, entry);
         render();
         return;
@@ -1329,6 +1355,16 @@ export function createProAnalyzerController({
       });
 
       compActions.append(publishBtn, regenBtn, copyBtn, hideBtn);
+      if (draft.authRequired && !authenticated) {
+        const loginBtn = document.createElement("button");
+        loginBtn.type = "button";
+        loginBtn.className = "btn btn-primary btn-xs";
+        loginBtn.textContent = "Iniciar sesión en Remesita";
+        loginBtn.addEventListener("click", () => {
+          void onOpenLogin();
+        });
+        compActions.appendChild(loginBtn);
+      }
       composer.appendChild(compActions);
       card.appendChild(composer);
     }
@@ -1348,7 +1384,7 @@ export function createProAnalyzerController({
       empty.className = "empty-box";
       empty.textContent = reviews.length
         ? "No hay reviews que coincidan con estos filtros."
-        : "Todavía no hay reviews escaneadas. Pulsa Rescanear y enviar.";
+        : "Todavía no hay reviews escaneadas. Pulsa Escanear reviews.";
       refs.cards.appendChild(empty);
     } else {
       const frag = document.createDocumentFragment();
@@ -1367,10 +1403,15 @@ export function createProAnalyzerController({
     const phase = progress?.phase || "";
     const running = phase === "collecting" || phase === "sending";
 
+    refs.scanOnlyBtn.disabled = running;
+    refs.scanOnlyBtn.textContent = phase === "collecting" ? "Escaneando…" : "Escanear reviews";
     refs.rescanBtn.disabled = running;
-    refs.rescanBtn.textContent = phase === "collecting"
-      ? "Escaneando…"
-      : (phase === "sending" ? "Enviando…" : "Rescanear y enviar");
+    refs.rescanBtn.textContent = phase === "sending" ? "Enviando…" : "Enviar a Remesita";
+    refs.loginSyncBtn.hidden = !(
+      phase === "error"
+      && (progress?.code === "LOGIN_REQUIRED" || progress?.code === "AUTH")
+      && !authenticated
+    );
 
     const showable = phase === "collecting" || phase === "sending" || phase === "done" || phase === "error" || phase === "stopped";
     if (!showable || (!running && syncBannerDismissedKey && syncBannerDismissedKey === progressKey(progress))) {
@@ -1451,7 +1492,7 @@ export function createProAnalyzerController({
       setPageScrollLock(false);
       refs.workspace.hidden = true;
       refs.launcher.hidden = false;
-      refs.launcherBadge.textContent = `${stats.unreplied} sin responder`;
+      refs.launcherBadge.textContent = stats.total > 0 ? `${stats.unreplied} sin responder` : "Abrir panel";
       return;
     }
 
@@ -1493,6 +1534,13 @@ export function createProAnalyzerController({
       syncedIdSet = new Set((ids || []).map(String));
       if (mode === "open" && refs) {
         updateCardSyncBadges();
+      }
+    },
+    setAuthenticated(nextAuth) {
+      authenticated = Boolean(nextAuth);
+      if (mode === "open" && refs) {
+        renderSyncPanel();
+        renderList();
       }
     },
     isOpen() {

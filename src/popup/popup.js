@@ -31,6 +31,7 @@ const reviewDate = new Intl.DateTimeFormat("es-MX", { dateStyle: "medium" });
 
 let lastExport = null;
 let loggedIn = false;
+let authPromptRequested = false;
 
 function toneFor(phase) {
   if (phase === "error") return "error";
@@ -41,7 +42,7 @@ function toneFor(phase) {
 
 function canRetryDelivery(progress, pending, exportPayload) {
   const phase = progress?.phase || "idle";
-  if (!loggedIn || phase === "collecting" || phase === "sending") return false;
+  if (phase === "collecting" || phase === "sending") return false;
   if (!pending?.statuses || !exportPayload?.reviews?.length) return false;
   return exportPayload.reviews.some((review) => {
     const state = pending.statuses[review.id];
@@ -64,15 +65,19 @@ function formatLastReview(sync) {
 
 function render(progress, session, exportPayload, pending, auth, newReviews, lastSync) {
   loggedIn = authIsUsable(auth);
+  if (loggedIn) {
+    authPromptRequested = false;
+  }
   const phase = progress?.phase || "idle";
   const running = phase === "collecting" || phase === "sending";
-  authGate.hidden = loggedIn;
-  workspace.hidden = !loggedIn;
-  optionsBtn.hidden = !loggedIn;
-  account.hidden = !loggedIn;
-  who.textContent = loggedIn ? `Sesión de ${auth.identifier || "Remesita"}` : "";
+  authGate.hidden = loggedIn || !authPromptRequested;
+  workspace.hidden = false;
+  optionsBtn.hidden = false;
+  account.hidden = false;
+  who.textContent = loggedIn ? `Sesión de ${auth.identifier || "Remesita"}` : "Sin sesión en Remesita (modo local)";
+  logoutBtn.textContent = loggedIn ? "Cerrar sesión" : "Iniciar sesión";
 
-  if (loggedIn && newReviews?.status === "new" && Number(newReviews.newCount) > 0) {
+  if (newReviews?.status === "new" && Number(newReviews.newCount) > 0) {
     const countLabel = newReviews.hasMore
       ? `${newReviews.newCount}+`
       : String(newReviews.newCount);
@@ -95,7 +100,7 @@ function render(progress, session, exportPayload, pending, auth, newReviews, las
   duplicatesEl.textContent = String(progress?.duplicates ?? 0);
   failedEl.textContent = String(progress?.failed ?? 0);
   pendingEl.textContent = String(progress?.pending ?? 0);
-  collectBtn.disabled = !canStartCollection({ send: true, loggedIn, running });
+  collectBtn.disabled = running;
   collectOnlyBtn.disabled = !canStartCollection({ send: false, loggedIn, running });
   stopBtn.hidden = !running;
   retryBtn.hidden = !canRetryDelivery(progress, pending, exportPayload);
@@ -152,6 +157,10 @@ goOptionsBtn.addEventListener("click", () => {
 });
 
 logoutBtn.addEventListener("click", async () => {
+  if (!loggedIn) {
+    chrome.runtime.openOptionsPage();
+    return;
+  }
   await chrome.runtime.sendMessage({ type: "logout" });
   await refresh();
 });
@@ -175,6 +184,8 @@ async function startCollection(send) {
 
 collectBtn.addEventListener("click", () => {
   if (!loggedIn) {
+    authPromptRequested = true;
+    authGate.hidden = false;
     statusEl.dataset.tone = "error";
     statusEl.textContent = errorMessage("LOGIN_REQUIRED");
     return;
@@ -191,6 +202,13 @@ stopBtn.addEventListener("click", async () => {
 });
 
 retryBtn.addEventListener("click", async () => {
+  if (!loggedIn) {
+    authPromptRequested = true;
+    authGate.hidden = false;
+    statusEl.dataset.tone = "error";
+    statusEl.textContent = errorMessage("LOGIN_REQUIRED");
+    return;
+  }
   retryBtn.disabled = true;
   collectBtn.disabled = true;
   try {

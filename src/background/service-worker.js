@@ -68,6 +68,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     stopCollect().then(sendResponse, (error) => sendResponse({ ok: false, message: error?.message }));
     return true;
   }
+  if (type === "open-options") {
+    chrome.runtime.openOptionsPage().then(
+      () => sendResponse({ ok: true }),
+      (error) => sendResponse({ ok: false, message: error?.message })
+    );
+    return true;
+  }
   if (type === "login") {
     login(message).then(sendResponse, (error) => {
       sendResponse({ ok: false, message: error?.message || "No se pudo conectar con Remesita." });
@@ -422,15 +429,15 @@ async function logout() {
     }
   }
   await chrome.storage.local.remove(STORAGE_KEYS.auth);
-  await chrome.storage.session.set({ [STORAGE_KEYS.newReviews]: null });
-  await updateActionBadge(null);
   return { ok: true };
 }
 
 async function startCollect(message, sender = null) {
   const send = message?.send !== false;
   const onlyNew = Boolean(message?.onlyNew);
-  if (send && !(await readAuth())) return { ok: false, code: "LOGIN_REQUIRED" };
+  if (send && !(await readAuth())) {
+    return { ok: false, code: "LOGIN_REQUIRED", message: errorMessage("LOGIN_REQUIRED") };
+  }
   if (await isBusy()) return { ok: false, code: "BUSY" };
   let tab = null;
   if (sender?.tab?.id && sender.tab.url?.startsWith(CONFIG.trustpilot.appOrigin)) {
